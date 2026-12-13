@@ -1,0 +1,26 @@
+{
+  "name": "hop-tunnel",
+  "version": "0.1.0",
+  "description": "Put a local port on a public HTTPS subdomain",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "hop": "bin/hop.js",
+    "hop-server": "bin/hop-server.js"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "engines": {
+    "node": ">=24.9"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "license": "UNLICENSED",
+  "hopServer": "https://hop.example.com"
+}

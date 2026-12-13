@@ -1,0 +1,212 @@
+import http from 'node:http';
+import http2 from 'node:http2';
+import { WebSocketServer, createWebSocketStream } from 'ws';
+import { CONTROL, H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, encodeMeta, endToEnd, heartbeat,
+  openWindow, page, receiveBody, sendBody, validSubdomain } from './common.js';
+import { Registry } from './registry.js';
+
+const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR } = http2.constants;
+const OFFLINE = [503, 'Tunnel offline', 'There is no live tunnel at this address right now.'];
+const LOST = [502, 'Tunnel interrupted', 'The tunnel connection dropped before the app answered. Try again.'];
+
+/** The public server. Runs plain HTTP behind a proxy that terminates TLS. */
+export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, log = () => {} }) {
+  const registry = new Registry({ hold });
+  const taken = new Set([CONTROL, 'www', ...reserved]);
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const server = http.createServer({
+    requestTimeout: 0, // long uploads are fine
+    headersTimeout: 15_000,
+    keepAliveTimeout: 65_000,
+    shouldUpgradeCallback: req => req.headers.upgrade?.toLowerCase() === 'websocket',
+  });
+
+  wss.on('headers', (headers, req) => headers.push(`Hop-Url: https://${req.headers['hop-subdomain']}.${domain}`));
+
+  /** The tunnel subdomain of a request, or null for requests to the server itself. */
+  function subdomain(req) {
+    const host = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
+    if (!host.endsWith(`.${domain}`)) return null;
+    const sub = host.slice(0, -domain.length - 1);
+    return sub === CONTROL ? null : sub;
+  }
+
+  function authenticate(req) {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
+    try {
+      return m && keys.lookup(m[1]);
+    } catch (err) {
+      log(`cannot read keys: ${err.message}`);
+      return null;
+    }
+  }
+
+  // --- visitors -----------------------------------------------------------
+
+  /** Start a stream to the tunnel's client, or return null if it is offline. */
+  function openStream(req, upgrade) {
+    const t = registry.get(subdomain(req));
+    if (!t?.conn) return null;
+    const h = req.headers;
+    const headers = endToEnd(req.rawHeaders, n => n.startsWith('x-forwarded-') || n === 'forwarded');
+    headers.push(
+      'X-Forwarded-Host', h.host,
+      'X-Forwarded-Proto', h['x-forwarded-proto'] ?? 'https',
+      'X-Forwarded-For', h['x-forwarded-for'] ?? req.socket.remoteAddress ?? '');
+    const chunked = 'transfer-encoding' in h;
+    const body = !upgrade && (chunked || Number(h['content-length']) > 0);
+    const meta = encodeMeta({ method: req.method, url: req.url, headers, upgrade, body, chunked });
+    let stream;
+    try {
+      stream = t.conn.h2.request({ ':method': 'POST', ':path': '/', [META]: meta }, { endStream: !upgrade && !body, waitForTrailers: body });
+    } catch {
+      return null; // the connection is going down
+    }
+    t.open++;
+    t.total++;
+    stream.on('close', () => t.open--);
+    stream.on('error', () => {}); // 'close' does the cleanup
+    if (body) sendBody(stream, req);
+    return stream;
+  }
+
+  /** The client's answer. A malformed one must only cost that request. */
+  function onAnswer(stream, use) {
+    stream.on('response', h => {
+      try {
+        use(decodeMeta(h[META]));
+      } catch (err) {
+        log(`bad answer from a client: ${err.message}`);
+        stream.close(NGHTTP2_CANCEL);
+      }
+    });
+  }
+
+  function sendPage(res, [status, title, text]) {
+    res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(page(title, text));
+  }
+
+  server.on('request', (req, res) => {
+    if (subdomain(req) === null) return control(req, res);
+    const stream = openStream(req, false);
+    if (!stream) return sendPage(res, OFFLINE);
+    onAnswer(stream, m => {
+      res.sendDate = false;
+      res.writeHead(m.status, m.message, m.headers);
+      res.flushHeaders();
+      receiveBody(stream, res);
+    });
+    stream.on('close', () => {
+      if (!res.headersSent) sendPage(res, LOST);
+      else if (!res.writableEnded) res.destroy(); // cut off: never pass it on as complete
+    });
+    res.on('close', () => {
+      if (!stream.closed) stream.close(res.writableFinished ? NGHTTP2_NO_ERROR : NGHTTP2_CANCEL);
+    });
+  });
+
+  function rawResponse(socket, status, headers, body) {
+    const lines = [`HTTP/1.1 ${status} ${http.STATUS_CODES[status] ?? ''}`];
+    for (let i = 0; i < headers.length; i += 2) lines.push(`${headers[i]}: ${headers[i + 1]}`);
+    socket.write(`${lines.join('\r\n')}\r\n\r\n`, 'latin1');
+    if (body !== undefined) socket.end(body);
+  }
+
+  function rawPage(socket, [status, title, text]) {
+    rawResponse(socket, status, ['Content-Type', 'text/html; charset=utf-8', 'Connection', 'close'], page(title, text));
+  }
+
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+    if (subdomain(req) === null) return connect(req, socket, head);
+    const stream = openStream(req, true);
+    if (!stream) return rawPage(socket, OFFLINE);
+    let answered = false;
+    if (head.length) stream.write(head);
+    onAnswer(stream, m => {
+      const switched = m.status === 101;
+      rawResponse(socket, m.status, [...m.headers, ...(switched ? ['Connection', 'Upgrade', 'Upgrade', 'websocket'] : ['Connection', 'close'])]);
+      answered = true;
+      stream.pipe(socket);
+      if (switched) socket.pipe(stream);
+    });
+    stream.on('close', () => (answered ? socket.destroySoon() : rawPage(socket, LOST)));
+    socket.on('close', () => stream.close(NGHTTP2_CANCEL));
+  });
+
+  // --- hop clients --------------------------------------------------------
+
+  const BAD_KEY = 'API key is not valid. Log in with: hop login <api_key>';
+
+  function connect(req, socket, head) {
+    const refuse = (status, error) => rawResponse(socket, status,
+      ['Content-Type', 'application/json', 'Hop-Error', '1', 'Connection', 'close'], JSON.stringify({ error }));
+    if (req.url !== PATHS.connect) return refuse(404, 'Not found');
+    const owner = authenticate(req);
+    if (!owner) return refuse(401, BAD_KEY);
+    const sub = req.headers['hop-subdomain'] ?? '';
+    const session = req.headers['hop-session'] ?? '';
+    if (!validSubdomain(sub)) return refuse(400, 'Subdomain may only use a-z, 0-9 and inner dashes, up to 63 characters');
+    if (taken.has(sub)) return refuse(409, `${sub} is reserved, pick another subdomain`);
+    if (!session || session.length > 64) return refuse(400, 'Missing session');
+    const conflict = registry.conflict(sub, owner, session);
+    if (conflict) return refuse(409, conflict);
+
+    // Runs synchronously, so nothing can take the name between the check and the claim.
+    wss.handleUpgrade(req, socket, head, ws => {
+      const duplex = createWebSocketStream(ws);
+      duplex.on('error', () => {});
+      const h2 = http2.connect('http://hop', { ...H2_OPTIONS, createConnection: () => duplex });
+      h2.on('error', () => {});
+      h2.on('connect', () => openWindow(h2));
+      h2.on('close', () => ws.terminate());
+      const conn = { h2, close() { h2.destroy(); ws.terminate(); } };
+      heartbeat(ws, beat);
+      ws.on('error', () => {});
+      ws.on('close', () => {
+        h2.destroy();
+        registry.release(sub, conn);
+        log(`- ${sub} (${owner.name})`);
+      });
+      registry.claim(sub, owner, session, conn);
+      log(`+ ${sub} (${owner.name})`);
+    });
+  }
+
+  function control(req, res) {
+    const json = (status, body, headers) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      res.end(JSON.stringify(body));
+    };
+    if (req.url === '/healthz') return json(200, { ok: true });
+    if (!req.url.startsWith('/_hop/')) return json(404, { error: 'Not found' });
+    const owner = authenticate(req);
+    if (!owner) return json(401, { error: BAD_KEY }, { 'hop-error': '1' });
+    if (req.method === 'GET' && req.url === PATHS.me) return json(200, { name: owner.name });
+    if (req.method === 'GET' && req.url === PATHS.tunnels) return json(200, registry.list());
+    if (req.method === 'DELETE' && req.url.startsWith(`${PATHS.tunnels}/`)) {
+      const closed = registry.close(req.url.slice(PATHS.tunnels.length + 1), owner, req.headers['hop-session']);
+      return json(closed ? 200 : 404, { closed });
+    }
+    json(404, { error: 'Not found' });
+  }
+
+  const revoker = setInterval(() => {
+    try {
+      const valid = new Set(keys.list().map(k => k.hash));
+      registry.dropWhere(t => !valid.has(t.hash));
+    } catch (err) {
+      log(`cannot read keys: ${err.message}`); // keep tunnels up on a bad read
+    }
+  }, revokeCheck);
+  revoker.unref();
+
+  server.shutdown = () => {
+    clearInterval(revoker);
+    registry.dropWhere(() => true);
+    server.close();
+    server.closeAllConnections();
+  };
+  return server;
+}

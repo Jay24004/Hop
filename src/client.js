@@ -1,0 +1,251 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import http2 from 'node:http2';
+import https from 'node:https';
+import net from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { WebSocket, createWebSocketStream } from 'ws';
+import { H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, duration, encodeMeta, endToEnd, heartbeat,
+  openWindow, page, receiveBody, sendBody } from './common.js';
+
+const { NGHTTP2_INTERNAL_ERROR } = http2.constants;
+
+/** The server said no and trying again will not help. */
+export class Rejected extends Error {}
+
+const isLoopback = host => host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host);
+
+/** "3000" or "https://localhost:3000" -> URL */
+export function parseTarget(s) {
+  const bad = new Error(`"${s}" is not a port or a local address like https://localhost:3000`);
+  if (/^\d+$/.test(s)) {
+    if (+s < 1 || +s > 65535) throw bad;
+    return new URL(`http://localhost:${s}`);
+  }
+  const u = URL.canParse(s) && new URL(s);
+  if (!u || !['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.username) throw bad;
+  return u;
+}
+
+/** Normalized server origin. Refuses plain HTTP to other machines, which would expose the key. */
+export function checkServer(s) {
+  if (!URL.canParse(s)) throw new Error(`"${s}" is not a server address like https://hop.example.com`);
+  const u = new URL(s);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLoopback(u.hostname))) {
+    throw new Error('the server address must start with https://');
+  }
+  return u.origin;
+}
+
+async function api(server, key, path, options = {}) {
+  let res;
+  try {
+    res = await fetch(checkServer(server) + path, { redirect: 'error', signal: AbortSignal.timeout(10_000), ...options,
+      headers: { authorization: `Bearer ${key}`, ...options.headers } });
+  } catch (err) {
+    if (err.name !== 'TypeError' && err.name !== 'TimeoutError') throw err;
+    throw new Error(`cannot reach ${server} (${err.cause?.code ?? err.cause?.message ?? err.message})`);
+  }
+  if (res.headers.has('hop-error')) throw new Rejected((await res.json()).error);
+  if (!res.ok) throw new Error(`${server} answered ${res.status}; is this a hop server?`);
+  try {
+    return await res.json();
+  } catch {
+    throw new Error(`${server} did not answer like a hop server`);
+  }
+}
+
+export const whoami = async (server, key) => (await api(server, key, PATHS.me)).name;
+export const list = (server, key) => api(server, key, PATHS.tunnels);
+
+/** Answers tunnel streams by calling the local app. */
+function localApp({ target, keepHost, log }) {
+  const secure = target.protocol === 'https:';
+  const lib = secure ? https : http;
+  const hostname = target.hostname.replace(/^\[|\]$/g, '');
+  const keepAlive = new lib.Agent({ keepAlive: true });
+  let address = null; // "localhost" may be ::1 or 127.0.0.1; remember which one works
+
+  function headersFor(meta) {
+    const out = [];
+    let publicHost;
+    for (let i = 0; i < meta.headers.length; i += 2) if (meta.headers[i] === 'X-Forwarded-Host') publicHost = meta.headers[i + 1];
+    for (let i = 0; i < meta.headers.length; i += 2) {
+      const n = meta.headers[i].toLowerCase();
+      let v = meta.headers[i + 1];
+      if (!keepHost && n === 'host') v = target.host;
+      // WebSocket servers commonly require Origin to match Host.
+      if (!keepHost && n === 'origin' && meta.upgrade && URL.canParse(v) && new URL(v).host === publicHost) v = target.origin;
+      out.push(meta.headers[i], v);
+    }
+    if (meta.upgrade) out.push('Connection', 'Upgrade', 'Upgrade', 'websocket');
+    else if (meta.chunked) out.push('Transfer-Encoding', 'chunked');
+    else if (!meta.body && !['GET', 'HEAD', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'].includes(meta.method)
+      && !out.some((h, i) => i % 2 === 0 && h.toLowerCase() === 'content-length')) out.push('Content-Length', '0');
+    return { headers: out, publicHost };
+  }
+
+  /** Absolute redirects to the local address must lead back through the tunnel. */
+  function publicHeaders(res, publicHost) {
+    const h = endToEnd(res.rawHeaders);
+    for (let i = 0; i < h.length; i += 2) {
+      if (h[i].toLowerCase() !== 'location' || !URL.canParse(h[i + 1])) continue;
+      const u = new URL(h[i + 1]);
+      if (u.host === target.host) h[i + 1] = `https://${publicHost}${u.pathname}${u.search}${u.hash}`;
+    }
+    return h;
+  }
+
+  return function handle(stream, h2headers) {
+    const meta = decodeMeta(h2headers[META]);
+    const { headers, publicHost } = headersFor(meta);
+    const began = Date.now();
+    // No query string: it often carries secrets.
+    const path = meta.url.split('?')[0].replace(/[^\x21-\x7e]/g, '?');
+    const note = (verb, rest) => log(`${verb.padEnd(6)} ${path} ${rest}`);
+    let request;
+    let answered = false;
+
+    const respond = m => {
+      answered = true;
+      if (stream.destroyed || stream.closed) return false;
+      stream.respond({ ':status': 200, [META]: encodeMeta(m) }, { waitForTrailers: m.status !== 101 });
+      return true;
+    };
+
+    const fail = err => {
+      if (answered || stream.destroyed) return;
+      const text = err.code === 'ECONNREFUSED' || err.name === 'AggregateError'
+        ? `Nothing is answering on ${target.host}. Is the app running?`
+        : `The app on ${target.host} did not answer properly (${err.code ?? err.message}).`;
+      if (respond({ status: 502, message: 'Bad Gateway', headers: ['Content-Type', 'text/html; charset=utf-8', 'Cache-Control', 'no-store'] })) {
+        sendBody(stream, page('Local app not answering', text));
+      }
+      note(meta.upgrade ? 'WS' : meta.method, `502 ${text}`);
+    };
+
+    const send = retry => {
+      const used = address;
+      let req;
+      try {
+        req = lib.request({
+          host: used ?? hostname, port: target.port || (secure ? 443 : 80),
+          method: meta.method, path: meta.url, headers,
+          agent: meta.body || meta.upgrade || retry ? false : keepAlive,
+          ...(secure && { rejectUnauthorized: !isLoopback(target.hostname), servername: net.isIP(hostname) ? '' : hostname }),
+        });
+      } catch (err) {
+        return fail(err);
+      }
+      request = req;
+      req.on('socket', s => {
+        if (s.connecting && isLoopback(target.hostname)) s.once('connect', () => { address = s.remoteAddress; });
+      });
+      req.on('error', err => {
+        if (req !== request || answered) return;
+        const moved = used && err.code === 'ECONNREFUSED';
+        if (moved) address = null;
+        // An idle connection the app just closed, or an app that moved between ::1 and 127.0.0.1.
+        if (!retry && !meta.body && !stream.destroyed && (moved || (req.reusedSocket && err.code === 'ECONNRESET'))) return send(true);
+        fail(err);
+      });
+      req.on('response', res => {
+        if (!respond({ status: res.statusCode, message: res.statusMessage, headers: publicHeaders(res, publicHost) })) return req.destroy();
+        res.on('error', () => stream.close(NGHTTP2_INTERNAL_ERROR)); // cut off: say so
+        sendBody(stream, res);
+        stream.on('close', () => note(meta.upgrade ? 'WS' : meta.method, `${res.statusCode} ${Date.now() - began}ms`));
+      });
+      req.on('upgrade', (res, socket, head) => {
+        socket.on('error', () => {});
+        if (!respond({ status: 101, message: res.statusMessage, headers: publicHeaders(res, publicHost) })) return socket.destroy();
+        note('WS', '101 open');
+        if (head.length) stream.write(head);
+        socket.pipe(stream);
+        stream.pipe(socket);
+        socket.on('close', () => stream.end());
+        stream.on('close', () => {
+          socket.destroySoon();
+          note('WS', `closed after ${duration(Date.now() - began)}`);
+        });
+      });
+      if (meta.body) receiveBody(stream, req);
+      else req.end();
+    };
+
+    stream.on('error', () => {});
+    stream.on('close', () => { if (!meta.upgrade || !answered) request?.destroy(); });
+    send(false);
+  };
+}
+
+/** One connection. Resolves when it is lost; rejects if it never opened. */
+function connectOnce(o, session, handle, onOpen) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(o.server.replace(/^http/, 'ws') + PATHS.connect, {
+      perMessageDeflate: false, handshakeTimeout: 10_000,
+      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session },
+    });
+    const abort = () => ws.terminate();
+    o.signal?.addEventListener('abort', abort);
+    let publicUrl;
+    let failure;
+    ws.on('upgrade', res => { publicUrl = res.headers['hop-url']; });
+    ws.on('unexpected-response', async (req, res) => {
+      const { socket } = res; // a proxy may keep it open, which would keep hop from exiting
+      const text = (await res.setEncoding('utf8').take(64).toArray().catch(() => [])).join('');
+      if (res.headers['hop-error']) reject(new Rejected(JSON.parse(text).error));
+      else reject(new Error(`${o.server} answered ${res.statusCode}; is WebSockets support on in the proxy?`));
+      req.destroy();
+      socket.destroy();
+    });
+    ws.on('open', () => {
+      const duplex = createWebSocketStream(ws);
+      duplex.on('error', () => {});
+      const h2 = http2.performServerHandshake(duplex, H2_OPTIONS);
+      h2.on('error', () => {});
+      h2.on('stream', handle);
+      h2.on('close', abort);
+      openWindow(h2);
+      ws.on('close', () => h2.destroy());
+      heartbeat(ws, o.heartbeat ?? HEARTBEAT);
+      onOpen(publicUrl);
+    });
+    ws.on('error', err => { failure = err; });
+    ws.on('close', () => {
+      o.signal?.removeEventListener('abort', abort);
+      if (publicUrl) resolve();
+      else reject(new Error(`cannot reach ${o.server} (${failure?.code ?? failure?.message ?? 'closed'})`));
+    });
+  });
+}
+
+/**
+ * Run a tunnel until o.signal aborts, reconnecting as needed.
+ * Rejects if the first connection fails or the server refuses it.
+ */
+export async function run(o) {
+  o = { log: console.log, minBackoff: 1000, maxBackoff: 15_000, ...o, server: checkServer(o.server) };
+  const session = crypto.randomUUID();
+  const handle = localApp(o);
+  let connected = false;
+  let delay = o.minBackoff;
+  const onOpen = url => {
+    o.log(connected ? `✓ Reconnected ${url}` : `✓ ${url} → ${o.target.origin}`);
+    connected = true;
+    delay = o.minBackoff;
+  };
+  while (!o.signal?.aborted) {
+    try {
+      await connectOnce(o, session, handle, onOpen);
+      if (!o.signal?.aborted) o.log('Connection lost, reconnecting…');
+    } catch (err) {
+      if (o.signal?.aborted) break;
+      if (!connected || err instanceof Rejected) throw err;
+    }
+    await sleep(delay * (0.75 + Math.random() / 2), null, { signal: o.signal }).catch(() => {});
+    delay = Math.min(delay * 2, o.maxBackoff);
+  }
+  // Free the name now rather than after the hold. Best effort.
+  await api(o.server, o.key, `${PATHS.tunnels}/${o.subdomain}`, {
+    method: 'DELETE', headers: { 'hop-session': session }, signal: AbortSignal.timeout(2000) }).catch(() => {});
+}

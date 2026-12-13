@@ -1,0 +1,26 @@
+services:
+  hop:
+    build: .
+    image: hop-server:0.1.0
+    pull_policy: build # private image: never look for it in a registry
+    container_name: hop-server
+    restart: unless-stopped
+    init: true
+    environment:
+      HOP_DOMAIN: example.com
+      # Subdomains already used in Nginx Proxy Manager, comma-separated.
+      # Nobody can start a tunnel with these names.
+      HOP_RESERVED: ""
+    volumes:
+      - hop-data:/data
+    networks:
+      internal:
+        ipv4_address: 172.20.0.39
+    # No published port on purpose: only Nginx Proxy Manager should reach it.
+
+networks:
+  internal:
+    external: true
+
+volumes:
+  hop-data:
