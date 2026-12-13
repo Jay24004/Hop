@@ -7,6 +7,7 @@ import { duration } from './common.js';
 export class Registry {
   #tunnels = new Map();
   #hold;
+  #stopped = new Map(); // sessions ended by "hop stop", so a reconnect is refused
 
   constructor({ hold = 30_000 } = {}) { this.#hold = hold; }
 
@@ -14,6 +15,8 @@ export class Registry {
 
   /** Why this session cannot have the name, or null if it can. */
   conflict(sub, owner, session) {
+    const by = this.#stopped.get(`${sub} ${owner.hash} ${session}`);
+    if (by) return `${sub} was stopped by ${by}`;
     const t = this.#tunnels.get(sub);
     if (!t || (t.session === session && t.hash === owner.hash)) return null;
     return `${sub} is already in use by ${t.owner} (up ${duration(Date.now() - t.started)})`;
@@ -50,6 +53,16 @@ export class Registry {
     if (!this.#tunnels.has(sub) || this.conflict(sub, owner, session)) return false;
     this.#drop(sub);
     return true;
+  }
+
+  /** End a tunnel for good, for its owner or an admin. Returns [status, why not] or null. */
+  stop(sub, owner) {
+    const t = this.#tunnels.get(sub);
+    if (!t) return [404, `no live tunnel called ${sub}`];
+    if (t.hash !== owner.hash && !owner.admin) return [403, `${sub} belongs to ${t.owner}; only they or an admin can stop it`];
+    this.#stopped.set(`${sub} ${t.hash} ${t.session}`, owner.name);
+    this.#drop(sub);
+    return null;
   }
 
   dropWhere(test) {

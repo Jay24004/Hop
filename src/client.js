@@ -48,7 +48,7 @@ async function api(server, key, path, options = {}) {
     throw new Error(`cannot reach ${server} (${err.cause?.code ?? err.cause?.message ?? err.message})`);
   }
   if (res.headers.has('hop-error')) throw new Rejected((await res.json()).error);
-  if (!res.ok) throw new Error(`${server} answered ${res.status}; is this a hop server?`);
+  if (!res.ok) throw Object.assign(new Error(`${server} answered ${res.status}; is this a hop server?`), { status: res.status });
   try {
     return await res.json();
   } catch {
@@ -66,6 +66,16 @@ export const remoteKeys = (server, key) => ({
 });
 
 export const list = (server, key) => api(server, key, PATHS.tunnels);
+
+/** End a running tunnel from anywhere. Its "hop start" exits. */
+export async function stopTunnel(server, key, subdomain) {
+  try {
+    await api(server, key, `${PATHS.tunnels}/${encodeURIComponent(subdomain)}/stop`, { method: 'POST' });
+  } catch (err) {
+    if (err.status === 404) throw new Error('this server is too old for hop stop; update it first');
+    throw err;
+  }
+}
 
 /** Answers tunnel streams by calling the local app. */
 function localApp({ target, keepHost, compress = true, log }) {

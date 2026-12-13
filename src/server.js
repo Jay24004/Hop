@@ -259,6 +259,13 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     }
     if (req.url === PATHS.keys || req.url.startsWith(`${PATHS.keys}/`)) return manageKeys(req, owner, json);
     if (req.method === 'GET' && req.url === PATHS.tunnels) return json(200, registry.list());
+    if (req.method === 'POST' && req.url.startsWith(`${PATHS.tunnels}/`) && req.url.endsWith('/stop')) {
+      const name = req.url.slice(PATHS.tunnels.length + 1, -'/stop'.length);
+      const refused = registry.stop(name, owner);
+      if (refused) return json(refused[0], { error: refused[1] }, { 'hop-error': '1' });
+      log(`${name} stopped by ${owner.name}`);
+      return json(200, {});
+    }
     if (req.method === 'DELETE' && req.url.startsWith(`${PATHS.tunnels}/`)) {
       const closed = registry.close(req.url.slice(PATHS.tunnels.length + 1), owner, req.headers['hop-session']);
       return json(closed ? 200 : 404, { closed });

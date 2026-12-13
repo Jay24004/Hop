@@ -5,7 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
-import { checkServer, list, parseTarget, remoteKeys, run, whoami } from '../src/client.js';
+import { checkServer, list, parseTarget, remoteKeys, run, stopTunnel, whoami } from '../src/client.js';
 import { duration, isAddress, parseAddresses } from '../src/common.js';
 import { KEY_HELP, KEY_OPTIONS, keyCommand, table } from '../src/keycommands.js';
 
@@ -15,7 +15,9 @@ const HELP = `hop ${pkg.version} - put a local port on a public HTTPS address
 
   hop login [api_key] [--server <url>]   save your key (asks for it if left out)
   hop start <port> <subdomain>           start a tunnel, Ctrl+C to stop
+  hop stop <subdomain>                   stop a running tunnel (yours; admins: any)
   hop ls                                 list live tunnels
+  hop auth                               show who you are logged in as
 
   hop start 3000 myapp
   hop start https://localhost:3000 myapp   for a local app that uses HTTPS
@@ -84,6 +86,22 @@ async function start([target, subdomain, extra], flags) {
   console.log('Stopped');
 }
 
+async function stop([subdomain, extra]) {
+  if (!subdomain || extra !== undefined) throw new Error('usage: hop stop <subdomain>');
+  const { server, key } = credentials();
+  await stopTunnel(server, key, subdomain);
+  console.log(`✓ Stopped ${subdomain}`);
+}
+
+async function auth() {
+  const { server, key } = credentials();
+  const me = await whoami(server, key);
+  console.log([`User     ${me.name}${me.admin ? ' (admin)' : ''}`,
+    `Expires  ${me.expires?.slice(0, 10) ?? 'never'}`,
+    `Server   ${checkServer(server)}`,
+    `Key      hop_…${key.slice(-4)}`].join('\n'));
+}
+
 async function ls() {
   const { server, key } = credentials();
   const tunnels = await list(server, key);
@@ -115,7 +133,7 @@ try {
     ...KEY_OPTIONS, server: { type: 'string' }, 'keep-host': { type: 'boolean' }, 'no-compress': { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
   const [command = 'help', ...rest] = flags.help ? ['help'] : flags.version ? ['version'] : positionals;
-  const commands = { login, start, ls, key, help: () => console.log(HELP), version: () => console.log(pkg.version) };
+  const commands = { login, auth, start, stop, ls, key, help: () => console.log(HELP), version: () => console.log(pkg.version) };
   if (!Object.hasOwn(commands, command)) throw new Error(`unknown command "${command}". Run: hop help`);
   await commands[command](rest, flags);
 } catch (err) {

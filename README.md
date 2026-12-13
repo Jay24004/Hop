@@ -23,7 +23,9 @@ Anyone who has the URL can open the tunnel, unless you make it private.
 | `hop start https://localhost:3000 <subdomain>` | For a local app that uses HTTPS/WSS. Self-signed certificates are fine on localhost. |
 | `hop start <port> <subdomain> --private` | Only your own address may open it. See below. |
 | `hop start <port> <subdomain> --private-code <code>` | Visitors must enter a code first. |
+| `hop stop <subdomain>` | Stops a running tunnel from any terminal or PC, and its `hop start` exits. You can stop your own; admins can stop anyone's. |
 | `hop ls` | Lists live tunnels. |
+| `hop auth` | Shows your name, role, key expiry and server. |
 
 Only one tunnel can use a subdomain at a time; a second one is refused. After a
 network drop `hop` reconnects and keeps its name. If the client does not come back, the

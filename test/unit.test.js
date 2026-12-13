@@ -118,3 +118,17 @@ test('reserved names file: blank, comments, full host names, mistakes', () => {
   fs.writeFileSync(f, 'bad_name');
   assert.throws(() => readReserved(f, 'example.com'), /bad_name/);
 });
+
+test('a tunnel is stopped by its owner or an admin, and its session stays out', () => {
+  const r = new Registry();
+  const c = conn();
+  r.claim('app', asha, 's1', c);
+  assert.deepEqual(r.stop('app', ravi), [403, 'app belongs to asha; only they or an admin can stop it']);
+  assert.equal(c.closed, false);
+  assert.equal(r.stop('app', { ...ravi, admin: true }), null);
+  assert.equal(c.closed, true);
+  assert.deepEqual(r.list(), []);
+  assert.equal(r.conflict('app', asha, 's1'), 'app was stopped by ravi');
+  assert.equal(r.conflict('app', asha, 's2'), null, 'a new start may use the name');
+  assert.deepEqual(r.stop('app', asha), [404, 'no live tunnel called app']);
+});

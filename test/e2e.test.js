@@ -2,7 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -16,7 +18,7 @@ import { WebSocket, WebSocketServer, createWebSocketStream } from 'ws';
 import { META, encodeMeta } from '../src/common.js';
 import { createServer } from '../src/server.js';
 import { Keys } from '../src/keys.js';
-import { run, list, whoami, remoteKeys, parseTarget, Rejected } from '../src/client.js';
+import { run, list, whoami, remoteKeys, stopTunnel, parseTarget, Rejected } from '../src/client.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hop-'));
 
@@ -410,4 +412,62 @@ test('the server survives malformed traffic', async t => {
     s.destroy();
   }
   assert.deepEqual(await list(e.url, e.key), [], 'a failed upgrade must not hold a name');
+});
+
+test('hop stop ends a tunnel for good, and the name can be used again', async t => {
+  const e = await setup(t);
+  const app = await localApp(t);
+  const hop = await e.start(app.port, 'app');
+  await assert.rejects(stopTunnel(e.url, e.keys.add('ravi'), 'app'), /belongs to asha/);
+  await assert.rejects(stopTunnel(e.url, e.key, 'nothing'), /no live tunnel called nothing/);
+  await stopTunnel(e.url, e.key, 'app');
+  await assert.rejects(Promise.race([hop.done, sleep(5000)]), err => err instanceof Rejected && err.message === 'app was stopped by asha');
+  assert.equal((await e.fetch('GET', 'app', '/info')).status, 503);
+  await e.start(app.port, 'app');
+});
+
+test('an admin stops a tunnel that is reconnecting, and it stays stopped', async t => {
+  const e = await setup(t);
+  const app = await localApp(t);
+  const socks = [];
+  const relay = net.createServer(a => {
+    const b = net.connect(e.port, '127.0.0.1');
+    socks.push(a, b);
+    a.pipe(b); b.pipe(a);
+    a.on('error', () => {}); b.on('error', () => {});
+  });
+  const port = await listen(relay);
+  t.after(() => { socks.forEach(s => s.destroy()); relay.close(); });
+  const hop = await e.start(app.port, 'app', { server: `http://127.0.0.1:${port}`, minBackoff: 300 });
+  const ended = assert.rejects(Promise.race([hop.done, sleep(5000)]), /app was stopped by boss/);
+  socks.forEach(s => s.destroy());
+  for (const end = Date.now() + 2000; (await list(e.url, e.key))[0]?.state !== 'reconnecting';) assert.ok(Date.now() < end);
+  await stopTunnel(e.url, e.keys.add('boss', { admin: true }), 'app');
+  await ended;
+});
+
+test('hop stop on a server without it says to update the server', async t => {
+  const old = http.createServer((req, res) => res.writeHead(404).end('{"error":"Not found"}'));
+  const port = await listen(old);
+  t.after(() => old.close());
+  await assert.rejects(stopTunnel(`http://127.0.0.1:${port}`, 'k', 'app'), /too old for hop stop/);
+});
+
+test('hop auth shows who is logged in, without printing the key', async t => {
+  const e = await setup(t);
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ server: e.url, key: e.key }));
+  const env = { ...process.env, HOP_CONFIG_DIR: dir, HOP_SERVER: '' };
+  delete env.HOP_SERVER;
+  const hop = (...args) => promisify(execFile)(process.execPath, [fileURLToPath(new URL('../bin/hop.js', import.meta.url)), ...args], { env });
+  const { stdout } = await hop('auth');
+  assert.equal(stdout, `User     asha\nExpires  never\nServer   ${e.url}\nKey      hop_…${e.key.slice(-4)}\n`);
+
+  const app = await localApp(t);
+  const tunnel = await e.start(app.port, 'app');
+  assert.match((await hop('stop', 'app')).stdout, /Stopped app/);
+  await assert.rejects(tunnel.done, /stopped by asha/);
+
+  e.keys.revoke('asha');
+  await assert.rejects(hop('auth'), err => err.stdout === '' && /not valid/.test(err.stderr));
 });
