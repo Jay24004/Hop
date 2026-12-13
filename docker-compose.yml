@@ -1,7 +1,7 @@
 services:
   hop:
     build: .
-    image: hop-server:0.1.0
+    image: hop-server:0.3.0
     pull_policy: build # private image: never look for it in a registry
     container_name: hop-server
     restart: unless-stopped

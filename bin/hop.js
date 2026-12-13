@@ -6,7 +6,7 @@ import readline from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { checkServer, list, parseTarget, remoteKeys, run, whoami } from '../src/client.js';
-import { duration } from '../src/common.js';
+import { duration, isAddress, parseAddresses } from '../src/common.js';
 import { KEY_HELP, KEY_OPTIONS, keyCommand, table } from '../src/keycommands.js';
 
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -20,7 +20,13 @@ const HELP = `hop ${pkg.version} - put a local port on a public HTTPS address
   hop start 3000 myapp
   hop start https://localhost:3000 myapp   for a local app that uses HTTPS
 
-  --keep-host   send the public host name to the local app instead of localhost
+  --keep-host            send the public host name to the local app instead of localhost
+  --private [ips]        only your own address may open it, plus any you list:
+                         --private "203.0.113.7 198.51.100.0/24"
+  --private-code <code>  visitors must enter this code first (6+ characters)
+                         with both, a visitor needs a listed address and the code
+
+  --no-compress          send text files as they are instead of compressing them on the way
 
 Admins only:
 
@@ -67,9 +73,11 @@ async function login([key], flags) {
   console.log(`✓ Logged in as ${me.name}${me.admin ? ' (admin)' : ''}${me.expires ? `, key expires ${me.expires.slice(0, 10)}` : ''}`);
 }
 
-async function start([target, subdomain], flags) {
+async function start([target, subdomain, extra], flags) {
   if (!target || !subdomain) throw new Error('usage: hop start <port> <subdomain>');
-  const options = { ...credentials(), target: parseTarget(target), subdomain, keepHost: flags['keep-host'] };
+  if (extra !== undefined) throw new Error(`unexpected "${extra}". Usage: hop start <port> <subdomain> [--private "<ips>"]`);
+  const options = { ...credentials(), target: parseTarget(target), subdomain, keepHost: flags['keep-host'], compress: !flags['no-compress'],
+    allow: flags.private === undefined ? undefined : parseAddresses(flags.private), code: flags['private-code'] };
   const stop = new AbortController();
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => (stop.signal.aborted ? process.exit(130) : stop.abort()));
   await run({ ...options, signal: stop.signal });
@@ -80,8 +88,8 @@ async function ls() {
   const { server, key } = credentials();
   const tunnels = await list(server, key);
   if (!tunnels.length) return console.log('No live tunnels');
-  table([['SUBDOMAIN', 'OWNER', 'STATE', 'UP', 'OPEN', 'REQUESTS'],
-    ...tunnels.map(t => [t.subdomain, t.owner, t.state, duration(Date.now() - t.started), `${t.open}`, t.total.toLocaleString('en-US')])]);
+  table([['SUBDOMAIN', 'OWNER', 'STATE', 'ACCESS', 'UP', 'OPEN', 'REQUESTS'],
+    ...tunnels.map(t => [t.subdomain, t.owner, t.state, t.access ?? 'public', duration(Date.now() - t.started), `${t.open}`, t.total.toLocaleString('en-US')])]);
 }
 
 function key(args, flags) {
@@ -89,9 +97,22 @@ function key(args, flags) {
   return keyCommand(remoteKeys(c.server, c.key), args, flags);
 }
 
+/** Let --private stand alone or take addresses: --private, --private "a b", --private a b */
+function joinAddresses(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== '--private') { out.push(argv[i]); continue; }
+    const list = [];
+    while (i + 1 < argv.length && argv[i + 1].split(/[\s,]+/).filter(Boolean).some(isAddress)) list.push(argv[++i]);
+    out.push(`--private=${list.join(' ')}`);
+  }
+  return out;
+}
+
 try {
-  const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: {
-    ...KEY_OPTIONS, server: { type: 'string' }, 'keep-host': { type: 'boolean' },
+  const { values: flags, positionals } = parseArgs({ args: joinAddresses(process.argv.slice(2)), allowPositionals: true, options: {
+    private: { type: 'string' }, 'private-code': { type: 'string' },
+    ...KEY_OPTIONS, server: { type: 'string' }, 'keep-host': { type: 'boolean' }, 'no-compress': { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
   const [command = 'help', ...rest] = flags.help ? ['help'] : flags.version ? ['version'] : positionals;
   const commands = { login, start, ls, key, help: () => console.log(HELP), version: () => console.log(pkg.version) };

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import http2 from 'node:http2';
 import { WebSocketServer, createWebSocketStream } from 'ws';
+import { Access, LOGIN_PATH, appCookies, loginPage, safeNext, visitorAddress } from './access.js';
 import { CONTROL, H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, encodeMeta, endToEnd, heartbeat,
   openWindow, page, receiveBody, sendBody, validSubdomain } from './common.js';
 import { Registry } from './registry.js';
@@ -10,7 +11,7 @@ const OFFLINE = [503, 'Tunnel offline', 'There is no live tunnel at this address
 const LOST = [502, 'Tunnel interrupted', 'The tunnel connection dropped before the app answered. Try again.'];
 
 /** The public server. Runs plain HTTP behind a proxy that terminates TLS. */
-export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, log = () => {} }) {
+export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, trustLan = false, log = () => {} }) {
   const registry = new Registry({ hold });
   const taken = new Set([CONTROL, 'www', ...reserved]);
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
@@ -21,7 +22,7 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     shouldUpgradeCallback: req => req.headers.upgrade?.toLowerCase() === 'websocket',
   });
 
-  wss.on('headers', (headers, req) => headers.push(`Hop-Url: https://${req.headers['hop-subdomain']}.${domain}`));
+  wss.on('headers', (headers, req) => headers.push(`Hop-Url: https://${req.headers['hop-subdomain']}.${domain}`, ...req.hopAccess.headers));
 
   /** The tunnel subdomain of a request, or null for requests to the server itself. */
   function subdomain(req) {
@@ -48,7 +49,9 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     const t = registry.get(subdomain(req));
     if (!t?.conn) return null;
     const h = req.headers;
-    const headers = endToEnd(req.rawHeaders, n => n.startsWith('x-forwarded-') || n === 'forwarded');
+    const headers = endToEnd(req.rawHeaders, n => n.startsWith('x-forwarded-') || n === 'forwarded' || n === 'cookie');
+    const cookie = appCookies(h.cookie); // the app never sees the tunnel's own cookie
+    if (cookie) headers.push('Cookie', cookie);
     headers.push(
       'X-Forwarded-Host', h.host,
       'X-Forwarded-Proto', h['x-forwarded-proto'] ?? 'https',
@@ -87,8 +90,38 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     res.end(page(title, text));
   }
 
+  const forbidden = req => [403, 'Private tunnel', `Your address, ${visitorAddress(req)}, is not on this tunnel's list.`];
+
+  function sendLogin(req, res, status, next, problem) {
+    const html = req.headers.accept?.includes('text/html') || req.url === LOGIN_PATH;
+    res.writeHead(status, { 'content-type': `text/${html ? 'html' : 'plain'}; charset=utf-8`, 'cache-control': 'no-store',
+      'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' });
+    res.end(html ? loginPage(next, problem) : 'This tunnel needs a code. Open it in a browser first.\n');
+  }
+
+  async function login(access, req, res) {
+    let body = '';
+    for await (const chunk of req.setEncoding('utf8')) {
+      body += chunk;
+      if (body.length > 8192) return sendPage(res, [413, 'Request too large', '']);
+    }
+    const form = new URLSearchParams(body);
+    const next = safeNext(form.get('next') ?? '/');
+    const cookie = access.login(form.get('code') ?? '');
+    if (cookie === null) return sendLogin(req, res, 429, next, 'Too many wrong codes. Try again in a minute.');
+    if (!cookie) return sendLogin(req, res, 401, next, 'That code is not right.');
+    res.writeHead(303, { location: next, 'set-cookie': cookie, 'cache-control': 'no-store' }).end();
+  }
+
   server.on('request', (req, res) => {
     if (subdomain(req) === null) return control(req, res);
+    const t = registry.get(subdomain(req));
+    if (!t?.conn) return sendPage(res, OFFLINE);
+    if (!t.access.allowsAddress(visitorAddress(req))) return sendPage(res, forbidden(req));
+    if (t.access.needsCode) {
+      if (req.method === 'POST' && req.url === LOGIN_PATH) return login(t.access, req, res).catch(() => res.destroy());
+      if (!t.access.hasCookie(req)) return sendLogin(req, res, 401, ['GET', 'HEAD'].includes(req.method) ? safeNext(req.url) : '/');
+    }
     const stream = openStream(req, false);
     if (!stream) return sendPage(res, OFFLINE);
     onAnswer(stream, m => {
@@ -120,6 +153,9 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     if (subdomain(req) === null) return connect(req, socket, head);
+    const access = registry.get(subdomain(req))?.access;
+    if (access && !access.allowsAddress(visitorAddress(req))) return rawPage(socket, forbidden(req));
+    if (access?.needsCode && !access.hasCookie(req)) return rawPage(socket, [401, 'Private page', 'This tunnel needs a code.']);
     const stream = openStream(req, true);
     if (!stream) return rawPage(socket, OFFLINE);
     let answered = false;
@@ -153,6 +189,14 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     const conflict = registry.conflict(sub, owner, session);
     if (conflict) return refuse(409, conflict);
 
+    let access;
+    try {
+      access = new Access(req, { trustLan });
+    } catch (err) {
+      return refuse(400, err.message);
+    }
+    req.hopAccess = access;
+
     // Runs synchronously, so nothing can take the name between the check and the claim.
     wss.handleUpgrade(req, socket, head, ws => {
       const duplex = createWebSocketStream(ws);
@@ -169,8 +213,8 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
         registry.release(sub, conn);
         log(`- ${sub} (${owner.name})`);
       });
-      registry.claim(sub, owner, session, conn);
-      log(`+ ${sub} (${owner.name})`);
+      registry.claim(sub, owner, session, conn, access);
+      log(`+ ${sub} (${owner.name}, ${access.label})`);
     });
   }
 

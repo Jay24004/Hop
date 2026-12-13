@@ -15,7 +15,7 @@ Assumed purpose (not confirmed): showing and testing locally running apps, inclu
 - Works with the existing Nginx Proxy Manager (NPM) and `*.<domain>` Cloudflare certificate.
 - The server tracks live tunnels and prevents duplicate connections.
 
-**Not in v1:** raw TCP/UDP, web dashboard, custom domains, visitor passwords, saved request history.
+**Not in v1:** raw TCP/UDP, web dashboard, custom domains, saved request history.
 
 **It has failed if** a dropped network forces someone to restart `hop`, if two people can end up sharing one subdomain, or if a new tunnel needs any change in NPM.
 
@@ -93,7 +93,17 @@ One person may run several tunnels as long as the subdomains differ.
 - Revoking a key, or its expiry, closes that person's tunnels within 5 seconds.
 - The client saves its key in the user's config folder, readable only by that user where the OS supports file modes.
 - Keys never appear in logs or URLs. Any key holder can see every tunnel in `hop ls`.
-- Tunnel URLs are public to anyone who has them.
+- Tunnel URLs are public to anyone who has them, unless the tunnel is private.
+
+## Private tunnels (requested after the first version)
+
+- `--private [addresses]`: the server admits only the client's own address plus those listed. `--private-code`: a code page first. Together, both are required.
+- Enforced on the server. The server confirms what it enforces; without that confirmation the client shares nothing.
+- The visitor's address is the last `X-Forwarded-For` entry, the one NPM adds. If the client itself appears as an internal address, `--private` is refused: on 2026-12-13 the live server saw every visitor as 172.20.0.1.
+
+## Compression
+
+- Text responses are compressed losslessly by the client when the browser accepts it. Anything where that could be noticed passes through untouched.
 
 ## Server setup
 

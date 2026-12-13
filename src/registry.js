@@ -20,7 +20,7 @@ export class Registry {
   }
 
   /** Take the name, replacing this session's own earlier connection if there is one. */
-  claim(sub, owner, session, conn) {
+  claim(sub, owner, session, conn, access) {
     const conflict = this.conflict(sub, owner, session);
     if (conflict) throw new Error(conflict);
     let t = this.#tunnels.get(sub);
@@ -29,6 +29,7 @@ export class Registry {
       this.#tunnels.set(sub, t);
     }
     clearTimeout(t.timer);
+    t.access = access;
     const stale = t.conn;
     t.conn = conn;
     stale?.close();
@@ -67,7 +68,7 @@ export class Registry {
   list() {
     return [...this.#tunnels].map(([subdomain, t]) => ({
       subdomain, owner: t.owner, state: t.conn ? 'live' : 'reconnecting',
-      started: t.started, open: t.open, total: t.total,
+      started: t.started, access: t.access?.label ?? 'public', open: t.open, total: t.total,
     })).sort((a, b) => (a.subdomain < b.subdomain ? -1 : 1));
   }
 }

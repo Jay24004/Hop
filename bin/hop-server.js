@@ -11,7 +11,8 @@ const HELP = `hop-server   run the server
 
 ${KEY_HELP.replace(/^(?=key)/gm, 'hop-server ')}
 
-Settings: HOP_DOMAIN (required), HOP_PORT (8080), HOP_KEYS (/data/keys.json).
+Settings: HOP_DOMAIN (required), HOP_PORT (8080), HOP_KEYS (/data/keys.json),
+HOP_TRUST_LAN (1 lets --private work with internal addresses, for servers used only inside a LAN).
 The HOP_RESERVED file lists subdomains nobody may use, one per line.`;
 
 const keys = new Keys(process.env.HOP_KEYS ?? '/data/keys.json');
@@ -24,7 +25,7 @@ function serve() {
   const log = line => console.log(new Date().toISOString(), line);
   keys.list(); // fail now if the file is unreadable
   const reserved = readReserved(reservedFile, domain);
-  const server = createServer({ domain, keys, reserved, log });
+  const server = createServer({ domain, keys, reserved, trustLan: process.env.HOP_TRUST_LAN === '1', log });
   server.on('error', err => { console.error(`✗ ${err.message}`); process.exit(1); });
   server.listen(port, () => log(`hop-server for *.${domain} on port ${port}, ${reserved.length} reserved names`));
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { server.shutdown(); process.exit(0); });

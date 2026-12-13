@@ -5,6 +5,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket, createWebSocketStream } from 'ws';
+import { compression } from './compress.js';
 import { H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, duration, encodeMeta, endToEnd, heartbeat,
   openWindow, page, receiveBody, sendBody } from './common.js';
 
@@ -67,7 +68,7 @@ export const remoteKeys = (server, key) => ({
 export const list = (server, key) => api(server, key, PATHS.tunnels);
 
 /** Answers tunnel streams by calling the local app. */
-function localApp({ target, keepHost, log }) {
+function localApp({ target, keepHost, compress = true, log }) {
   const secure = target.protocol === 'https:';
   const lib = secure ? https : http;
   const hostname = target.hostname.replace(/^\[|\]$/g, '');
@@ -158,9 +159,20 @@ function localApp({ target, keepHost, log }) {
         fail(err);
       });
       req.on('response', res => {
-        if (!respond({ status: res.statusCode, message: res.statusMessage, headers: publicHeaders(res, publicHost) })) return req.destroy();
-        res.on('error', () => stream.close(NGHTTP2_INTERNAL_ERROR)); // cut off: say so
-        sendBody(stream, res);
+        const plain = publicHeaders(res, publicHost);
+        const packed = compress ? compression(meta, res, plain) : null;
+        if (!respond({ status: res.statusCode, message: res.statusMessage, headers: packed?.headers ?? plain })) {
+          packed?.stream.destroy();
+          return req.destroy();
+        }
+        const cut = () => stream.close(NGHTTP2_INTERNAL_ERROR); // never let a partial body look complete
+        res.on('error', cut);
+        if (packed) {
+          packed.stream.on('error', cut);
+          stream.on('close', () => packed.stream.destroy());
+          res.pipe(packed.stream); // ends it only if the app's response ended properly
+        }
+        sendBody(stream, packed?.stream ?? res);
         stream.on('close', () => note(meta.upgrade ? 'WS' : meta.method, `${res.statusCode} ${Date.now() - began}ms`));
       });
       req.on('upgrade', (res, socket, head) => {
@@ -191,13 +203,16 @@ function connectOnce(o, session, handle, onOpen) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(o.server.replace(/^http/, 'ws') + PATHS.connect, {
       perMessageDeflate: false, handshakeTimeout: 10_000,
-      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session },
+      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session,
+        ...(o.allow && { 'hop-private': ['me', ...o.allow].join(',') }),
+        ...(o.code !== undefined && { 'hop-code': Buffer.from(o.code).toString('base64url') }) },
     });
     const abort = () => ws.terminate();
     o.signal?.addEventListener('abort', abort);
     let publicUrl;
+    let enforced;
     let failure;
-    ws.on('upgrade', res => { publicUrl = res.headers['hop-url']; });
+    ws.on('upgrade', res => { publicUrl = res.headers['hop-url']; enforced = res.headers; });
     ws.on('unexpected-response', async (req, res) => {
       const { socket } = res; // a proxy may keep it open, which would keep hop from exiting
       const text = (await res.setEncoding('utf8').take(64).toArray().catch(() => [])).join('');
@@ -207,6 +222,11 @@ function connectOnce(o, session, handle, onOpen) {
       socket.destroy();
     });
     ws.on('open', () => {
+      // Never share anything through a server that did not confirm the restrictions.
+      if ((o.allow && !enforced['hop-private']) || (o.code !== undefined && !enforced['hop-code'])) {
+        ws.terminate();
+        return reject(Object.assign(new Rejected('this server is too old for private tunnels; update it first. Nothing was shared'), { opened: true }));
+      }
       const duplex = createWebSocketStream(ws);
       duplex.on('error', () => {});
       const h2 = http2.performServerHandshake(duplex, H2_OPTIONS);
@@ -216,7 +236,7 @@ function connectOnce(o, session, handle, onOpen) {
       openWindow(h2);
       ws.on('close', () => h2.destroy());
       heartbeat(ws, o.heartbeat ?? HEARTBEAT);
-      onOpen(publicUrl);
+      onOpen(publicUrl, enforced['hop-private']);
     });
     ws.on('error', err => { failure = err; });
     ws.on('close', () => {
@@ -233,27 +253,32 @@ function connectOnce(o, session, handle, onOpen) {
  */
 export async function run(o) {
   o = { log: console.log, minBackoff: 1000, maxBackoff: 15_000, ...o, server: checkServer(o.server) };
+  if (o.code !== undefined && (o.code.length < 6 || o.code.length > 128)) throw new Error('--private-code must be 6 to 128 characters');
   const session = crypto.randomUUID();
   const handle = localApp(o);
   let connected = false;
   let delay = o.minBackoff;
-  const onOpen = url => {
+  const onOpen = (url, addresses) => {
     o.log(connected ? `✓ Reconnected ${url}` : `✓ ${url} → ${o.target.origin}`);
+    if (addresses) o.log(`  Only for: ${addresses.replace(/,|$/, ' (you)$&')}`);
+    if (o.code !== undefined && !connected) o.log('  Visitors must enter your code');
     connected = true;
     delay = o.minBackoff;
   };
+  // Free the name now rather than after the hold. Best effort.
+  const release = () => api(o.server, o.key, `${PATHS.tunnels}/${o.subdomain}`, {
+    method: 'DELETE', headers: { 'hop-session': session }, signal: AbortSignal.timeout(2000) }).catch(() => {});
   while (!o.signal?.aborted) {
     try {
       await connectOnce(o, session, handle, onOpen);
       if (!o.signal?.aborted) o.log('Connection lost, reconnecting…');
     } catch (err) {
       if (o.signal?.aborted) break;
+      if (err.opened) await release();
       if (!connected || err instanceof Rejected) throw err;
     }
     await sleep(delay * (0.75 + Math.random() / 2), null, { signal: o.signal }).catch(() => {});
     delay = Math.min(delay * 2, o.maxBackoff);
   }
-  // Free the name now rather than after the hold. Best effort.
-  await api(o.server, o.key, `${PATHS.tunnels}/${o.subdomain}`, {
-    method: 'DELETE', headers: { 'hop-session': session }, signal: AbortSignal.timeout(2000) }).catch(() => {});
+  await release();
 }

@@ -4,6 +4,8 @@
 // it. The server is the HTTP/2 client: each visitor request is one stream. The
 // original HTTP/1.1 head travels in a `hop-meta` header, the body as stream data.
 
+import net from 'node:net';
+
 export const META = 'hop-meta';
 export const CONTROL = 'hop'; // subdomain the clients connect to
 export const PATHS = { connect: '/_hop/connect', me: '/_hop/me', tunnels: '/_hop/tunnels', keys: '/_hop/keys' };
@@ -87,10 +89,26 @@ export function heartbeat(ws, interval = HEARTBEAT) {
 
 const escape = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 
-export const page = (title, text) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>${escape(title)}</title><style>body{font:16px/1.5 system-ui;max-width:32rem;margin:20vh auto;padding:0 1rem;color-scheme:light dark}</style>
-<h1>${escape(title)}</h1><p>${escape(text)}</p>
+export const pageShell = (title, html) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>${escape(title)}</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;overflow-wrap:anywhere;max-width:32rem;margin:20vh auto;padding:0 1rem}input,button{font:inherit;padding:.4rem .6rem;margin:.3rem 0;max-width:100%}</style>
+<h1>${escape(title)}</h1>${html}
 `;
+
+export const page = (title, text) => pageShell(title, `<p>${escape(text)}</p>`);
+
+export const isAddress = s => {
+  const [ip, bits, extra] = s.split('/');
+  const max = { 4: 32, 6: 128 }[net.isIP(ip)];
+  return !!max && extra === undefined && (bits === undefined || (/^\d{1,3}$/.test(bits) && +bits >= 1 && +bits <= max));
+};
+
+/** "1.2.3.4, 10.0.0.0/8" -> ['1.2.3.4', '10.0.0.0/8'] */
+export function parseAddresses(text) {
+  const list = text.split(/[\s,]+/).filter(Boolean);
+  const bad = list.find(a => !isAddress(a));
+  if (bad) throw new Error(`"${bad}" is not an IP address like 203.0.113.7 or a range like 203.0.113.0/24`);
+  return list;
+}
 
 export function duration(ms) {
   const s = Math.floor(ms / 1000);
