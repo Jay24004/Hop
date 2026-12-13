@@ -5,17 +5,20 @@
   "private": true,
   "type": "module",
   "bin": {
-    "hop": "bin/hop.js",
-    "hop-server": "bin/hop-server.js"
+    "hop": "bin/hop.js"
   },
   "files": [
-    "bin",
-    "src"
+    "bin/hop.js",
+    "src/client.js",
+    "src/common.js",
+    "src/keycommands.js"
   ],
   "engines": {
     "node": ">=24.9"
   },
   "scripts": {
+    "build": "node scripts/build.js",
+    "install:hop": "npm run build && npm install -g ./dist/hop.tgz",
     "test": "node --test"
   },
   "dependencies": {

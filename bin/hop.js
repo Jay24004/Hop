@@ -4,8 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { checkServer, list, parseTarget, run, whoami } from '../src/client.js';
+import { parseArgs } from 'node:util';
+import { checkServer, list, parseTarget, remoteKeys, run, whoami } from '../src/client.js';
 import { duration } from '../src/common.js';
+import { KEY_HELP, KEY_OPTIONS, keyCommand, table } from '../src/keycommands.js';
 
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -19,6 +21,10 @@ const HELP = `hop ${pkg.version} - put a local port on a public HTTPS address
   hop start https://localhost:3000 myapp   for a local app that uses HTTPS
 
   --keep-host   send the public host name to the local app instead of localhost
+
+Admins only:
+
+${KEY_HELP.replace(/^(?=key)/gm, '  hop ')}
 `;
 
 const configFile = path.join(process.env.HOP_CONFIG_DIR
@@ -55,10 +61,10 @@ async function login([key], flags) {
   if (!server) throw new Error('which server? Add: --server https://hop.<your domain>');
   const origin = checkServer(server);
   key = (key ?? await askKey()).trim();
-  const name = await whoami(origin, key);
+  const me = await whoami(origin, key);
   fs.mkdirSync(path.dirname(configFile), { recursive: true });
   fs.writeFileSync(configFile, JSON.stringify({ server: origin, key }, null, 2), { mode: 0o600 });
-  console.log(`✓ Logged in as ${name}`);
+  console.log(`✓ Logged in as ${me.name}${me.admin ? ' (admin)' : ''}${me.expires ? `, key expires ${me.expires.slice(0, 10)}` : ''}`);
 }
 
 async function start([target, subdomain], flags) {
@@ -74,34 +80,23 @@ async function ls() {
   const { server, key } = credentials();
   const tunnels = await list(server, key);
   if (!tunnels.length) return console.log('No live tunnels');
-  const rows = [['SUBDOMAIN', 'OWNER', 'STATE', 'UP', 'OPEN', 'REQUESTS'],
-    ...tunnels.map(t => [t.subdomain, t.owner, t.state, duration(Date.now() - t.started), `${t.open}`, t.total.toLocaleString('en-US')])];
-  const widths = rows[0].map((_, i) => Math.max(...rows.map(r => r[i].length)));
-  for (const r of rows) console.log(r.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd());
+  table([['SUBDOMAIN', 'OWNER', 'STATE', 'UP', 'OPEN', 'REQUESTS'],
+    ...tunnels.map(t => [t.subdomain, t.owner, t.state, duration(Date.now() - t.started), `${t.open}`, t.total.toLocaleString('en-US')])]);
 }
 
-const FLAGS = { 'keep-host': false, server: true }; // name -> takes a value
-const args = [];
-const flags = {};
-const argv = process.argv.slice(2);
+function key(args, flags) {
+  const c = credentials();
+  return keyCommand(remoteKeys(c.server, c.key), args, flags);
+}
 
 try {
-  while (argv.length) {
-    const a = argv.shift();
-    if (a === '-h' || a === '--help') args.unshift('help');
-    else if (a === '-v' || a === '--version') args.unshift('version');
-    else if (a.startsWith('--')) {
-      const name = a.slice(2);
-      if (!(name in FLAGS)) throw new Error(`unknown option ${a}`);
-      flags[name] = FLAGS[name] ? argv.shift() : true;
-      if (flags[name] === undefined) throw new Error(`${a} needs a value`);
-    } else args.push(a);
-  }
-  const [command = 'help', ...rest] = args;
-  const commands = { login, start, ls, help: () => console.log(HELP), version: () => console.log(pkg.version) };
+  const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: {
+    ...KEY_OPTIONS, server: { type: 'string' }, 'keep-host': { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
+  const [command = 'help', ...rest] = flags.help ? ['help'] : flags.version ? ['version'] : positionals;
+  const commands = { login, start, ls, key, help: () => console.log(HELP), version: () => console.log(pkg.version) };
   if (!Object.hasOwn(commands, command)) throw new Error(`unknown command "${command}". Run: hop help`);
   await commands[command](rest, flags);
-  process.exitCode = 0;
 } catch (err) {
   console.error(`✗ ${err.message}`);
   process.exitCode = 1;

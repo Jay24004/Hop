@@ -8,11 +8,10 @@ services:
     init: true
     environment:
       HOP_DOMAIN: example.com
-      # Subdomains already used in Nginx Proxy Manager, comma-separated.
-      # Nobody can start a tunnel with these names.
-      HOP_RESERVED: ""
     volumes:
       - hop-data:/data
+      # Subdomains nobody may use. Restart after editing: docker compose restart hop
+      - ./HOP_RESERVED:/app/HOP_RESERVED:ro
     networks:
       internal:
         ipv4_address: 172.20.0.39

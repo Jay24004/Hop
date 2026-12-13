@@ -55,7 +55,15 @@ async function api(server, key, path, options = {}) {
   }
 }
 
-export const whoami = async (server, key) => (await api(server, key, PATHS.me)).name;
+export const whoami = (server, key) => api(server, key, PATHS.me);
+
+/** Key management over the API, for admin keys. Same shape as the server's Keys. */
+export const remoteKeys = (server, key) => ({
+  describe: () => api(server, key, PATHS.keys),
+  add: async (name, options) => (await api(server, key, PATHS.keys, { method: 'POST', body: JSON.stringify({ name, ...options }) })).key,
+  revoke: name => api(server, key, `${PATHS.keys}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+});
+
 export const list = (server, key) => api(server, key, PATHS.tunnels);
 
 /** Answers tunnel streams by calling the local app. */

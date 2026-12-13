@@ -16,7 +16,7 @@ import { WebSocket, WebSocketServer, createWebSocketStream } from 'ws';
 import { META, encodeMeta } from '../src/common.js';
 import { createServer } from '../src/server.js';
 import { Keys } from '../src/keys.js';
-import { run, list, whoami, parseTarget, Rejected } from '../src/client.js';
+import { run, list, whoami, remoteKeys, parseTarget, Rejected } from '../src/client.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hop-'));
 
@@ -323,6 +323,43 @@ test('revoking a key closes its tunnels and stops the client', async t => {
   assert.equal((await e.fetch('GET', 'app', '/info')).status, 503);
 });
 
+test('only admin keys can manage keys', async t => {
+  const e = await setup(t);
+  const user = remoteKeys(e.url, e.key);
+  for (const attempt of [() => user.add('x', {}), () => user.describe(), () => user.revoke('asha')]) {
+    await assert.rejects(attempt(), err => err instanceof Rejected && /admin/.test(err.message));
+  }
+  assert.equal(e.keys.list().length, 1);
+
+  const admin = remoteKeys(e.url, e.keys.add('boss', { admin: true }));
+  const ravi = await admin.add('ravi', { expire: '30d' });
+  const me = await whoami(e.url, ravi);
+  assert.deepEqual([me.name, me.admin], ['ravi', false]);
+  assert.ok(Date.parse(me.expires) > Date.now());
+  const rows = await admin.describe();
+  assert.deepEqual(rows.map(k => [k.name, k.admin]), [['asha', false], ['boss', true], ['ravi', false]]);
+  assert.ok(!JSON.stringify(rows).includes('hash'));
+
+  await assert.rejects(admin.add('ravi', {}), /already/);
+  await assert.rejects(admin.add('new', { expire: 'soon' }), /expire/);
+  await assert.rejects(admin.add('x'.repeat(9000), {}), Rejected);
+  await assert.rejects(admin.revoke('boss'), /own key/);
+  await assert.rejects(admin.revoke('nobody'), /no key/);
+  await admin.revoke('ravi');
+  await assert.rejects(whoami(e.url, ravi), Rejected);
+});
+
+test('an expiring key closes its tunnel', async t => {
+  const e = await setup(t);
+  const app = await localApp(t);
+  const hop = await e.start(app.port, 'app');
+  const rows = e.keys.list();
+  rows[0].expires = new Date(Date.now() + 100).toISOString();
+  fs.writeFileSync(e.keys.file, JSON.stringify(rows));
+  await assert.rejects(Promise.race([hop.done, sleep(5000)]), /expired/);
+  assert.equal((await e.fetch('GET', 'app', '/info')).status, 503);
+});
+
 test('clear pages when the tunnel or the local app is down', async t => {
   const e = await setup(t);
   const off = await e.fetch('GET', 'nobody', '/');
@@ -352,7 +389,7 @@ test('a refused local WebSocket reports the real status', async t => {
 
 test('bad keys, reserved and invalid names are rejected', async t => {
   const e = await setup(t);
-  assert.equal(await whoami(e.url, e.key), 'asha');
+  assert.equal((await whoami(e.url, e.key)).name, 'asha');
   await assert.rejects(whoami(e.url, 'hop_wrong'), Rejected);
   await assert.rejects(run(e.options(1, 'app', { key: 'hop_wrong' })), Rejected);
   for (const n of ['npm', 'hop']) await assert.rejects(run(e.options(1, n)), /reserved/);

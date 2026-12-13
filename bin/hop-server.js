@@ -1,18 +1,21 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { createServer } from '../src/server.js';
 import { validSubdomain } from '../src/common.js';
+import { KEY_HELP, KEY_OPTIONS, keyCommand } from '../src/keycommands.js';
 import { Keys } from '../src/keys.js';
+import { readReserved } from '../src/reserved.js';
 
-const HELP = `hop-server                     run the server
-hop-server key add <name>      create an API key (shown once)
-hop-server key ls              list keys
-hop-server key revoke <name>   revoke a key and close its tunnels
+const HELP = `hop-server   run the server
 
-Settings: HOP_DOMAIN (required), HOP_PORT (8080), HOP_KEYS (/data/keys.json),
-HOP_RESERVED (comma-separated subdomains nobody may use)`;
+${KEY_HELP.replace(/^(?=key)/gm, 'hop-server ')}
+
+Settings: HOP_DOMAIN (required), HOP_PORT (8080), HOP_KEYS (/data/keys.json).
+The HOP_RESERVED file lists subdomains nobody may use, one per line.`;
 
 const keys = new Keys(process.env.HOP_KEYS ?? '/data/keys.json');
-const list = s => (s ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+const reservedFile = fileURLToPath(new URL('../HOP_RESERVED', import.meta.url));
 
 function serve() {
   const domain = (process.env.HOP_DOMAIN ?? '').toLowerCase();
@@ -20,18 +23,20 @@ function serve() {
   const port = Number(process.env.HOP_PORT ?? 8080);
   const log = line => console.log(new Date().toISOString(), line);
   keys.list(); // fail now if the file is unreadable
-  const server = createServer({ domain, keys, reserved: list(process.env.HOP_RESERVED), log });
+  const reserved = readReserved(reservedFile, domain);
+  const server = createServer({ domain, keys, reserved, log });
   server.on('error', err => { console.error(`✗ ${err.message}`); process.exit(1); });
-  server.listen(port, () => log(`hop-server for *.${domain} on port ${port}`));
+  server.listen(port, () => log(`hop-server for *.${domain} on port ${port}, ${reserved.length} reserved names`));
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { server.shutdown(); process.exit(0); });
 }
 
 try {
-  const [a, b, name] = process.argv.slice(2);
-  if (!a) serve();
-  else if (a === 'key' && b === 'add' && name) console.log(`Key for ${name}, shown only once:\n\n  ${keys.add(name)}\n`);
-  else if (a === 'key' && b === 'ls') for (const k of keys.list()) console.log(`${k.name.padEnd(32)} ${k.created}`);
-  else if (a === 'key' && b === 'revoke' && name) { keys.revoke(name); console.log(`Revoked ${name}`); } else console.log(HELP);
+  const { values: flags, positionals: [command, ...rest] } = parseArgs({ allowPositionals: true, options: {
+    ...KEY_OPTIONS, help: { type: 'boolean', short: 'h' } } });
+  if (flags.help) console.log(HELP);
+  else if (!command) serve();
+  else if (command === 'key') await keyCommand(keys, rest, flags);
+  else throw new Error(`unknown command "${command}". Run: hop-server --help`);
 } catch (err) {
   console.error(`✗ ${err.message}`);
   process.exitCode = 1;

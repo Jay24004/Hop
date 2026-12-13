@@ -6,7 +6,7 @@
 
 export const META = 'hop-meta';
 export const CONTROL = 'hop'; // subdomain the clients connect to
-export const PATHS = { connect: '/_hop/connect', me: '/_hop/me', tunnels: '/_hop/tunnels' };
+export const PATHS = { connect: '/_hop/connect', me: '/_hop/me', tunnels: '/_hop/tunnels', keys: '/_hop/keys' };
 export const HEARTBEAT = 15_000;
 
 const STREAM_WINDOW = 1 << 20;

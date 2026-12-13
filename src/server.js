@@ -137,7 +137,7 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
 
   // --- hop clients --------------------------------------------------------
 
-  const BAD_KEY = 'API key is not valid. Log in with: hop login <api_key>';
+  const BAD_KEY = 'API key is not valid or has expired. Log in with: hop login <api_key>';
 
   function connect(req, socket, head) {
     const refuse = (status, error) => rawResponse(socket, status,
@@ -174,6 +174,33 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     });
   }
 
+  async function manageKeys(req, owner, json) {
+    const refuse = (status, error) => json(status, { error }, { 'hop-error': '1' });
+    if (!owner.admin) return refuse(403, 'Only admin keys can manage keys');
+    try {
+      if (req.method === 'GET') return json(200, keys.describe());
+      if (req.method === 'DELETE') {
+        const name = decodeURIComponent(req.url.slice(PATHS.keys.length + 1));
+        if (name === owner.name) return refuse(409, 'You cannot revoke your own key; use hop-server on the server');
+        keys.revoke(name);
+        log(`key ${name} revoked by ${owner.name}`);
+        return json(200, {});
+      }
+      if (req.method !== 'POST') return refuse(405, 'Not allowed');
+      let body = '';
+      for await (const chunk of req.setEncoding('utf8')) {
+        body += chunk;
+        if (body.length > 4096) return refuse(413, 'Request too large');
+      }
+      const { name, admin, expire } = JSON.parse(body);
+      const key = keys.add(name, { admin, expire });
+      log(`key ${name}${admin === true ? ' (admin)' : ''} created by ${owner.name}`);
+      return json(201, { key }, { 'cache-control': 'no-store' });
+    } catch (err) {
+      return refuse(400, err.message);
+    }
+  }
+
   function control(req, res) {
     const json = (status, body, headers) => {
       res.writeHead(status, { 'content-type': 'application/json', ...headers });
@@ -183,7 +210,10 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     if (!req.url.startsWith('/_hop/')) return json(404, { error: 'Not found' });
     const owner = authenticate(req);
     if (!owner) return json(401, { error: BAD_KEY }, { 'hop-error': '1' });
-    if (req.method === 'GET' && req.url === PATHS.me) return json(200, { name: owner.name });
+    if (req.method === 'GET' && req.url === PATHS.me) {
+      return json(200, { name: owner.name, admin: !!owner.admin, expires: owner.expires ?? null });
+    }
+    if (req.url === PATHS.keys || req.url.startsWith(`${PATHS.keys}/`)) return manageKeys(req, owner, json);
     if (req.method === 'GET' && req.url === PATHS.tunnels) return json(200, registry.list());
     if (req.method === 'DELETE' && req.url.startsWith(`${PATHS.tunnels}/`)) {
       const closed = registry.close(req.url.slice(PATHS.tunnels.length + 1), owner, req.headers['hop-session']);
@@ -194,7 +224,7 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
 
   const revoker = setInterval(() => {
     try {
-      const valid = new Set(keys.list().map(k => k.hash));
+      const valid = keys.validHashes();
       registry.dropWhere(t => !valid.has(t.hash));
     } catch (err) {
       log(`cannot read keys: ${err.message}`); // keep tunnels up on a bad read

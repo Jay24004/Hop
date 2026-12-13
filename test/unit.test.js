@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Keys } from '../src/keys.js';
+import { Keys, parseExpire } from '../src/keys.js';
+import { readReserved } from '../src/reserved.js';
 import { Registry } from '../src/registry.js';
 import { parseTarget, checkServer } from '../src/client.js';
 import { validSubdomain } from '../src/common.js';
@@ -82,4 +83,38 @@ test('subdomain, target and server validation', () => {
   assert.equal(checkServer('https://hop.example.com/'), 'https://hop.example.com');
   assert.equal(checkServer('http://127.0.0.1:80'), 'http://127.0.0.1');
   assert.throws(() => checkServer('http://hop.example.com'), /https/, 'keys must not travel in plain text');
+});
+
+test('expiry: durations, dates, and refusal of anything else', () => {
+  const now = Date.parse('2026-12-13T10:00:00Z');
+  assert.equal(parseExpire('12h', now), '2026-12-13T22:00:00.000Z');
+  assert.equal(parseExpire('30d', now), '2027-01-12T10:00:00.000Z');
+  assert.equal(parseExpire('2w', now), '2026-12-27T10:00:00.000Z');
+  assert.equal(parseExpire('2027-01-31', now), '2027-01-31T23:59:59.999Z', 'valid through the end of that day');
+  for (const s of ['', '0d', '30', '-1d', 'never', '2026-12-01', '2027-02-31', '99999999999999d', 5, {}]) {
+    assert.throws(() => parseExpire(s, now), /expire/, String(s));
+  }
+});
+
+test('keys: an expired key stops working but is still listed', () => {
+  const k = new Keys(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hop-')), 'keys.json'));
+  const key = k.add('asha', { admin: true, expire: '1h' });
+  assert.equal(k.lookup(key).admin, true);
+  assert.equal(k.lookup(k.add('ravi')).admin, false);
+  const later = Date.now() + 3_600_001;
+  assert.equal(k.lookup(key, later), null);
+  assert.deepEqual([...k.validHashes(later)].length, 1);
+  assert.ok(k.describe().every(x => !('hash' in x)));
+  assert.equal(k.describe()[0].name, 'asha');
+});
+
+test('reserved names file: blank, comments, full host names, mistakes', () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hop-')), 'HOP_RESERVED');
+  assert.deepEqual(readReserved(f, 'example.com'), [], 'missing file');
+  fs.writeFileSync(f, '');
+  assert.deepEqual(readReserved(f, 'example.com'), []);
+  fs.writeFileSync(f, '# used in NPM\r\nGit\r\n\r\nvault.example.com  # vaultwarden\n');
+  assert.deepEqual(readReserved(f, 'example.com'), ['git', 'vault']);
+  fs.writeFileSync(f, 'bad_name');
+  assert.throws(() => readReserved(f, 'example.com'), /bad_name/);
 });

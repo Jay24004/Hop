@@ -28,7 +28,7 @@ Assumed purpose (not confirmed): showing and testing locally running apps, inclu
 | `hop start https://localhost:3000 <subdomain>` | Same, for a local app that itself uses HTTPS/WSS. Self-signed certificates are accepted for loopback addresses only. |
 | `hop ls` | Lists live tunnels. |
 
-On the server: `hop-server key add <name>`, `key ls`, `key revoke <name>`.
+`key add --name <name> [--admin] [--expire <when>]`, `key ls` and `key revoke --name <name>` work as `hop key ...` for admin keys, and as `hop-server key ...` on the server.
 
 ## Approaches considered
 
@@ -88,7 +88,9 @@ One person may run several tunnels as long as the subdomains differ.
 ## Keys
 
 - One per person: 32 random bytes, shown once. Only a SHA-256 hash is stored, in a JSON file on a Docker volume.
-- Revoking a key closes that person's tunnels within 5 seconds.
+- A key may be an admin key, which can manage keys over the API, and may have an expiry. Requested after the first version.
+- The client package contains no server or key-making code.
+- Revoking a key, or its expiry, closes that person's tunnels within 5 seconds.
 - The client saves its key in the user's config folder, readable only by that user where the OS supports file modes.
 - Keys never appear in logs or URLs. Any key holder can see every tunnel in `hop ls`.
 - Tunnel URLs are public to anyone who has them.
@@ -112,4 +114,4 @@ One person may run several tunnels as long as the subdomains differ.
 
 - Domain `example.com`; `*.example.com` already points at the server.
 - Docker network `internal` (172.20.0.0/24). hop uses `172.20.0.39`, outside the automatic range (.128 and up).
-- The NPM proxy host is added by hand. Existing subdomains still need listing in `HOP_RESERVED`.
+- The NPM proxy host is added by hand. Existing subdomains go in the `HOP_RESERVED` file, mounted into the container.

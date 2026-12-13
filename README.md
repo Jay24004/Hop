@@ -35,22 +35,29 @@ to pass the public name instead.
 Needs Node.js 24.9 or newer. From this folder:
 
 ```powershell
-npm pack
-npm install -g ./hop-tunnel-0.1.0.tgz
+npm run install:hop
 ```
 
-Give the `.tgz` to anyone who needs `hop`. The package is private: npm refuses to
-publish it. The server address comes from `hopServer` in `package.json`.
+To give it to someone else, run `npm run build` and send them `dist/hop.tgz`:
+
+```powershell
+npm install -g ./hop.tgz
+```
+
+The package holds only the `hop` client. `hop-server` and the code that makes keys
+exist only in the server's Docker image. npm refuses to publish the package, and the
+server address comes from `hopServer` in `package.json`.
 
 ## Set up the server
 
 1. **DNS:** `*.example.com` already points at the server.
 2. **Start it:** the compose file joins the existing `internal` Docker network at
-   `172.20.0.39`. Copy this folder to the server, set `HOP_RESERVED`, then in it:
+   `172.20.0.39`. Copy this folder to the server, list the subdomains you already use
+   in the `HOP_RESERVED` file (one per line), then run in it:
 
    ```sh
    docker compose up -d --build
-   docker compose exec hop hop-server key add asha
+   docker compose exec hop hop-server key add --name asha --admin
    ```
 
 3. **Nginx Proxy Manager:** add one proxy host.
@@ -77,8 +84,29 @@ them in `HOP_RESERVED` so nobody starts a tunnel that could never get traffic.
 
 If Cloudflare proxies the DNS record, its upload-size and timeout limits apply too.
 
-Manage keys with `hop-server key add|ls|revoke <name>`. Revoking closes that
-person's tunnels within a few seconds.
+After editing `HOP_RESERVED`, run `docker compose restart hop`. Tunnels reconnect by themselves.
+
+## Keys
+
+The first admin key is made on the server, as above. After that, admins can manage
+keys from their own PC; the server refuses everyone else.
+
+```text
+hop key add --name ravi --expire 30d
+hop key add --name meera --admin
+hop key ls
+hop key revoke --name ravi
+```
+
+| Option | Meaning |
+|---|---|
+| `--name` | Who the key is for. Letters, digits, dots, dashes, underscores. |
+| `--admin` | The key may also create, list and revoke keys, including other admin keys. |
+| `--expire` | `12h`, `30d`, `2w`, or a date like `2027-01-31` (through the end of that day, UTC). Without it the key never expires. |
+
+When a key is revoked or expires, its tunnels close within a few seconds. Keys an
+admin created keep working after that admin's own key is gone. The same commands work
+on the server as `docker compose exec hop hop-server key ...`.
 
 ## Develop
 
@@ -88,5 +116,6 @@ person's tunnels within a few seconds.
 |---|---|
 | `src/server.js` | Routes visitors to tunnels, accepts `hop` clients |
 | `src/registry.js` | Live tunnel list and duplicate protection |
+| `src/keys.js` | Stores keys as hashes, with role and expiry |
 | `src/client.js` | Connects, reconnects, calls the local app |
 | `src/common.js` | Wire format, described at the top |
