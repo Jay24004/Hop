@@ -59,7 +59,7 @@ export class Registry {
   stop(sub, owner) {
     const t = this.#tunnels.get(sub);
     if (!t) return [404, `no live tunnel called ${sub}`];
-    if (t.hash !== owner.hash && !owner.admin) return [403, `${sub} belongs to ${t.owner}; only they or an admin can stop it`];
+    if (t.owner !== owner.name && !owner.admin) return [403, `${sub} belongs to ${t.owner}; only they or an admin can stop it`];
     this.#stopped.set(`${sub} ${t.hash} ${t.session}`, owner.name);
     this.#drop(sub);
     return null;

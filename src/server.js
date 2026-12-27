@@ -4,6 +4,7 @@ import { WebSocketServer, createWebSocketStream } from 'ws';
 import { Access, LOGIN_PATH, appCookies, loginPage, safeNext, visitorAddress } from './access.js';
 import { CONTROL, H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, encodeMeta, endToEnd, heartbeat,
   openWindow, page, receiveBody, sendBody, validSubdomain } from './common.js';
+import { Names } from './names.js';
 import { Registry } from './registry.js';
 
 const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR } = http2.constants;
@@ -11,7 +12,7 @@ const OFFLINE = [503, 'Tunnel offline', 'There is no live tunnel at this address
 const LOST = [502, 'Tunnel interrupted', 'The tunnel connection dropped before the app answered. Try again.'];
 
 /** The public server. Runs plain HTTP behind a proxy that terminates TLS. */
-export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, trustLan = false, log = () => {} }) {
+export function createServer({ domain, keys, names = new Names(), reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, trustLan = false, log = () => {} }) {
   const registry = new Registry({ hold });
   const taken = new Set([CONTROL, 'www', ...reserved]);
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
@@ -196,6 +197,12 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
       return refuse(400, err.message);
     }
     req.hopAccess = access;
+    try {
+      names.claim(sub, owner.name);
+    } catch (err) {
+      if (!err.status) log(`cannot save names: ${err.message}`);
+      return refuse(err.status ?? 500, err.status ? err.message : 'the server could not save the name');
+    }
 
     // Runs synchronously, so nothing can take the name between the check and the claim.
     wss.handleUpgrade(req, socket, head, ws => {
@@ -245,6 +252,19 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
     }
   }
 
+  function releaseName(req, owner, json) {
+    const name = req.url.slice(PATHS.names.length + 1);
+    try {
+      if (registry.get(name)) throw Object.assign(new Error(`${name} has a running tunnel; stop it first`), { status: 409 });
+      names.release(name, owner);
+      log(`name ${name} released by ${owner.name}`);
+      return json(200, {});
+    } catch (err) {
+      if (!err.status) log(`cannot save names: ${err.message}`);
+      return json(err.status ?? 500, { error: err.status ? err.message : 'the server could not save the change' }, { 'hop-error': '1' });
+    }
+  }
+
   function control(req, res) {
     const json = (status, body, headers) => {
       res.writeHead(status, { 'content-type': 'application/json', ...headers });
@@ -258,6 +278,8 @@ export function createServer({ domain, keys, reserved = [], hold, revokeCheck = 
       return json(200, { name: owner.name, admin: !!owner.admin, expires: owner.expires ?? null });
     }
     if (req.url === PATHS.keys || req.url.startsWith(`${PATHS.keys}/`)) return manageKeys(req, owner, json);
+    if (req.method === 'GET' && req.url === PATHS.names) return json(200, names.list(owner));
+    if (req.method === 'DELETE' && req.url.startsWith(`${PATHS.names}/`)) return releaseName(req, owner, json);
     if (req.method === 'GET' && req.url === PATHS.tunnels) return json(200, registry.list());
     if (req.method === 'POST' && req.url.startsWith(`${PATHS.tunnels}/`) && req.url.endsWith('/stop')) {
       const name = req.url.slice(PATHS.tunnels.length + 1, -'/stop'.length);

@@ -47,7 +47,7 @@ async function api(server, key, path, options = {}) {
     if (err.name !== 'TypeError' && err.name !== 'TimeoutError') throw err;
     throw new Error(`cannot reach ${server} (${err.cause?.code ?? err.cause?.message ?? err.message})`);
   }
-  if (res.headers.has('hop-error')) throw new Rejected((await res.json()).error);
+  if (res.headers.has('hop-error')) throw Object.assign(new Rejected((await res.json()).error), { status: res.status });
   if (!res.ok) throw Object.assign(new Error(`${server} answered ${res.status}; is this a hop server?`), { status: res.status });
   try {
     return await res.json();
@@ -67,15 +67,26 @@ export const remoteKeys = (server, key) => ({
 
 export const list = (server, key) => api(server, key, PATHS.tunnels);
 
-/** End a running tunnel from anywhere. Its "hop start" exits. */
-export async function stopTunnel(server, key, subdomain) {
+/** For routes that older servers do not have. */
+async function newer(what, call) {
   try {
-    await api(server, key, `${PATHS.tunnels}/${encodeURIComponent(subdomain)}/stop`, { method: 'POST' });
+    return await call;
   } catch (err) {
-    if (err.status === 404) throw new Error('this server is too old for hop stop; update it first');
+    if (err.status === 404 && !(err instanceof Rejected)) throw new Error(`this server is too old for ${what}; update it first`);
     throw err;
   }
 }
+
+/** End a running tunnel from anywhere. Its "hop start" exits. */
+export const stopTunnel = (server, key, subdomain) =>
+  newer('hop stop', api(server, key, `${PATHS.tunnels}/${encodeURIComponent(subdomain)}/stop`, { method: 'POST' }));
+
+/** The names you own; everyone's for an admin. */
+export const listNames = (server, key) => newer('hop names', api(server, key, PATHS.names));
+
+/** Give a name up, so anyone can take it. */
+export const releaseName = (server, key, name) =>
+  newer('hop release', api(server, key, `${PATHS.names}/${encodeURIComponent(name)}`, { method: 'DELETE' }));
 
 /** Answers tunnel streams by calling the local app. */
 function localApp({ target, keepHost, compress = true, log }) {
@@ -281,7 +292,9 @@ export async function run(o) {
   while (!o.signal?.aborted) {
     try {
       await connectOnce(o, session, handle, onOpen);
-      if (!o.signal?.aborted) o.log('Connection lost, reconnecting…');
+      if (!o.signal?.aborted) {
+        o.log('Connection lost, reconnecting…');
+      }
     } catch (err) {
       if (o.signal?.aborted) break;
       if (err.opened) await release();
