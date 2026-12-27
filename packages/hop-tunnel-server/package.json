@@ -17,27 +17,26 @@
     "hop-server": "bin/hop-server.js"
   },
   "files": [
-    "bin/",
-    "LICENSE"
+    "bin/hop-server.js",
+    "src/access.js",
+    "src/common.js",
+    "src/keycommands.js",
+    "src/keys.js",
+    "src/names.js",
+    "src/registry.js",
+    "src/requests.js",
+    "src/reserved.js",
+    "src/secure.js",
+    "src/server.js",
+    "src/visitors.js"
   ],
-  "build": {
-    "entries": [
-      "bin/hop-server.js"
-    ],
-    "sources": [
-      "bin/hop-server.js",
-      "src/access.js",
-      "src/common.js",
-      "src/keycommands.js",
-      "src/keys.js",
-      "src/names.js",
-      "src/registry.js",
-      "src/requests.js",
-      "src/reserved.js",
-      "src/secure.js",
-      "src/server.js",
-      "src/visitors.js"
-    ]
+  "homepage": "https://github.com/Jay24004/Hop/tree/master/packages/hop-tunnel-server#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jay24004/Hop.git",
+    "directory": "packages/hop-tunnel-server"
   },
-  "homepage": "https://www.npmjs.com/package/hop-tunnel-server"
+  "bugs": {
+    "url": "https://github.com/Jay24004/Hop/issues"
+  }
 }

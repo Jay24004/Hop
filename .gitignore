@@ -2,3 +2,6 @@ node_modules
 .env
 *.tgz
 dist
+# our own server
+docker-compose.override.yml
+docs/our-server.md

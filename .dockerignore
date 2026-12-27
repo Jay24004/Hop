@@ -7,3 +7,5 @@ test
 dist
 scripts
 packages
+.github
+docker-compose.override.yml

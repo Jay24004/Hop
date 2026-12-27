@@ -1,6 +1,6 @@
 {
   "name": "hop-tunnel",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Put a local port on a public HTTPS subdomain, through your own server",
   "private": true,
   "type": "module",
@@ -14,8 +14,7 @@
   "scripts": {
     "build": "node scripts/build.js",
     "install:hop": "npm run build && npm install -g ./dist/hop.tgz",
-    "test": "node --test \"test/*.test.js\"",
-    "test:min": "node scripts/minified-tests.js"
+    "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
     "ws": "^8.18.0"
@@ -28,7 +27,12 @@
       "default": "./src/index.js"
     }
   },
-  "devDependencies": {
-    "esbuild": "^0.28.2"
+  "homepage": "https://github.com/Jay24004/Hop#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jay24004/Hop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Jay24004/Hop/issues"
   }
 }

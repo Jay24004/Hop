@@ -262,8 +262,13 @@ hop run dev
 | `--private cannot work here` | The server cannot see real visitor addresses. Use a code, or ask its admin. |
 | `is WebSockets support on in the proxy?` | A setting on the server's proxy. Ask its admin. |
 
+## Source and help
+
+The code is on [GitHub](https://github.com/Jay24004/Hop). Report bugs and ask questions in the [issues](https://github.com/Jay24004/Hop/issues), with your version
+(`hop version`) and the steps that lead to the problem. Never post keys or codes.
+
 ## License
 
 Hop Noncommercial License 1.0: free to use, change and share for noncommercial purposes. **Any commercial use, and
 any use by or for a government institution, needs prior written permission** from
-[Jay24004](https://github.com/Jay24004). The full terms are in the `LICENSE` file.
+[Jay24004](https://github.com/Jay24004). To ask, [open an issue](https://github.com/Jay24004/Hop/issues). The full terms are in the `LICENSE` file.
