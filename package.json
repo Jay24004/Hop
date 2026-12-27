@@ -14,7 +14,8 @@
   "scripts": {
     "build": "node scripts/build.js",
     "install:hop": "npm run build && npm install -g ./dist/hop.tgz",
-    "test": "node --test"
+    "test": "node --test \"test/*.test.js\"",
+    "test:min": "node scripts/minified-tests.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
@@ -26,5 +27,8 @@
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
     }
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

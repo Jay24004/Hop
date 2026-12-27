@@ -21,16 +21,26 @@
     }
   },
   "files": [
-    "bin/hop.js",
-    "src/client.js",
-    "src/common.js",
-    "src/compress.js",
-    "src/device.js",
-    "src/index.d.ts",
-    "src/index.js",
-    "src/keycommands.js",
-    "src/runscript.js",
-    "src/secure.js",
-    "src/settings.js"
-  ]
+    "bin/",
+    "src/",
+    "LICENSE"
+  ],
+  "build": {
+    "entries": [
+      "bin/hop.js",
+      "src/index.js"
+    ],
+    "sources": [
+      "bin/hop.js",
+      "src/client.js",
+      "src/common.js",
+      "src/compress.js",
+      "src/device.js",
+      "src/index.js",
+      "src/keycommands.js",
+      "src/runscript.js",
+      "src/secure.js",
+      "src/settings.js"
+    ]
+  }
 }

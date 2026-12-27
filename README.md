@@ -18,6 +18,7 @@ npm run install:hop
 ```
 
 `npm run build` makes `dist/hop.tgz` and `dist/hop-server.tgz`, which install with `npm install -g ./hop.tgz`.
+The code in them is bundled and minified.
 
 ## Publish
 
@@ -25,6 +26,7 @@ Raise `version` in `package.json`, then:
 
 ```sh
 npm test
+npm run test:min
 npm run build
 npm publish ./dist/hop-tunnel
 npm publish ./dist/hop-tunnel-server
@@ -34,7 +36,7 @@ The repository itself is marked private, so only the two built folders can be pu
 
 ## Develop
 
-`npm test` needs `openssl` on the PATH.
+`npm test` needs `openssl` on the PATH. `npm run test:min` runs the same tests on minified code.
 
 | File | Contains |
 |---|---|
