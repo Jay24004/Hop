@@ -1,0 +1,36 @@
+{
+  "name": "hop-tunnel",
+  "description": "Put a local port on a public HTTPS subdomain, through your own server. Command line and Node.js API.",
+  "keywords": [
+    "tunnel",
+    "localhost",
+    "webhook",
+    "https",
+    "websocket",
+    "self-hosted",
+    "dev-server",
+    "ngrok-alternative"
+  ],
+  "bin": {
+    "hop": "bin/hop.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "bin/hop.js",
+    "src/client.js",
+    "src/common.js",
+    "src/compress.js",
+    "src/device.js",
+    "src/index.d.ts",
+    "src/index.js",
+    "src/keycommands.js",
+    "src/runscript.js",
+    "src/secure.js",
+    "src/settings.js"
+  ]
+}

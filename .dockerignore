@@ -6,3 +6,4 @@ test
 *.tgz
 dist
 scripts
+packages

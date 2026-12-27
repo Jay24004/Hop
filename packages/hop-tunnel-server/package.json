@@ -1,0 +1,30 @@
+{
+  "name": "hop-tunnel-server",
+  "description": "The server for hop-tunnel: gives local ports a public subdomain on your own domain.",
+  "keywords": [
+    "tunnel",
+    "server",
+    "self-hosted",
+    "reverse-proxy",
+    "websocket",
+    "localhost",
+    "ngrok-alternative"
+  ],
+  "bin": {
+    "hop-server": "bin/hop-server.js"
+  },
+  "files": [
+    "bin/hop-server.js",
+    "src/access.js",
+    "src/common.js",
+    "src/keycommands.js",
+    "src/keys.js",
+    "src/names.js",
+    "src/registry.js",
+    "src/requests.js",
+    "src/reserved.js",
+    "src/secure.js",
+    "src/server.js",
+    "src/visitors.js"
+  ]
+}
