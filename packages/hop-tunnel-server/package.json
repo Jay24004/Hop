@@ -1,13 +1,16 @@
 {
   "name": "hop-tunnel-server",
-  "description": "The server for hop-tunnel: gives local ports a public subdomain on your own domain.",
+  "description": "Self-hosted tunnel server for hop-tunnel. Gives local apps HTTPS subdomains on your own domain, with device approval and encrypted tunnels.",
   "keywords": [
     "tunnel",
-    "server",
+    "tunnel-server",
     "self-hosted",
     "reverse-proxy",
     "websocket",
     "localhost",
+    "subdomain",
+    "wildcard",
+    "webhook",
     "ngrok-alternative"
   ],
   "bin": {
@@ -35,5 +38,6 @@
       "src/server.js",
       "src/visitors.js"
     ]
-  }
+  },
+  "homepage": "https://www.npmjs.com/package/hop-tunnel-server"
 }

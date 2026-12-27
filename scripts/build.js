@@ -26,7 +26,7 @@ for (const [name, tarball] of [['hop-tunnel', 'hop.tgz'], ['hop-tunnel-server', 
   if (own.exports) fs.cpSync(path.join(root, 'src/index.d.ts'), path.join(to, 'src/index.d.ts'));
   fs.cpSync(path.join(from, 'README.md'), path.join(to, 'README.md'));
   fs.cpSync(path.join(root, 'LICENSE'), path.join(to, 'LICENSE'));
-  fs.writeFileSync(path.join(to, 'package.json'), `${JSON.stringify({ ...own, version, author, license, type, engines, dependencies }, null, 2)}\n`);
+  fs.writeFileSync(path.join(to, 'package.json'), `${JSON.stringify({ ...own, version, author: `${author} (https://github.com/${author})`, license, type, engines, dependencies }, null, 2)}\n`);
   // npm 12 returns an object by package name, older versions a list.
   const [{ filename }] = Object.values(JSON.parse(execSync(`npm pack --json --pack-destination "${out}"`, { cwd: to, stdio: ['ignore', 'pipe', 'ignore'] })));
   fs.renameSync(path.join(out, filename), path.join(out, tarball));

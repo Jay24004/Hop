@@ -1,14 +1,19 @@
 {
   "name": "hop-tunnel",
-  "description": "Put a local port on a public HTTPS subdomain, through your own server. Command line and Node.js API.",
+  "description": "Share a local app at a public HTTPS address through your own server. Runs your dev script and its tunnel with one command. CLI and Node.js API.",
   "keywords": [
     "tunnel",
     "localhost",
+    "localhost-tunnel",
+    "expose",
     "webhook",
+    "webhooks",
     "https",
     "websocket",
     "self-hosted",
     "dev-server",
+    "share",
+    "cli",
     "ngrok-alternative"
   ],
   "bin": {
@@ -42,5 +47,6 @@
       "src/secure.js",
       "src/settings.js"
     ]
-  }
+  },
+  "homepage": "https://www.npmjs.com/package/hop-tunnel"
 }

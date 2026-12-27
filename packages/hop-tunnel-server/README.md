@@ -1,19 +1,33 @@
-# hop-server
+# hop-tunnel-server
 
-The server for [hop-tunnel](https://www.npmjs.com/package/hop-tunnel). Run it on your own machine and
-domain, and `hop` puts local apps at addresses like `https://myapp.example.com`.
+**The self-hosted server for [hop-tunnel](https://www.npmjs.com/package/hop-tunnel).** Run it on your own machine and
+domain, and apps on your computer get public addresses like `https://myapp.example.com`.
 
-**Free for noncommercial use. Commercial and government use need written permission**; see [License](#license).
+- **One wildcard domain**, no setup per tunnel
+- **You decide who gets in:** new devices wait for your approval
+- **Names stay with their owner**, so nobody can take over an address and its visitors
+- **Tunnel traffic is encrypted** with new keys for every connection
+- **No database:** three small JSON files
+- Runs with Docker or plain Node.js, behind nginx, Nginx Proxy Manager or Caddy
 
 > **Note:** We do not offer a ready-made server. You host this one yourself, and `hop` connects only to the server
 > you give it.
+
+**Free for noncommercial use. Commercial and government use need written permission**; see [License](#license).
+
+## Contents
+
+[What you need](#what-you-need) · Setup: [DNS](#1-dns), [certificate](#2-certificate), [server](#3-run-the-server),
+[proxy](#4-proxy), [connect](#5-connect), [let others in](#6-let-others-in) · [Settings](#settings) ·
+[Keys and names](#keys-and-names) · [Update and back up](#update-and-back-up) · [Security](#security) ·
+[Problems](#problems) · [License](#license)
 
 ## What you need
 
 - A server with a public address, and Node.js 24.9 or newer or Docker.
 - A domain, here `example.com`. A subdomain such as `dev.example.com` works too, and is the better
   choice if your main domain has a website with logins: tunnelled apps can set cookies for the whole domain.
-- A proxy such as nginx in front, with a **wildcard certificate**.
+- A proxy in front that handles HTTPS, such as nginx or Caddy, with a **wildcard certificate**.
 
 ```text
 visitor ──https──> nginx ──http──> hop-server <──wss── hop on your computer ──> localhost:3000
@@ -107,7 +121,7 @@ sudo journalctl -u hop-server
 
 ## 4. Proxy
 
-nginx:
+### nginx
 
 ```nginx
 map $http_upgrade $hop_connection {
@@ -139,11 +153,29 @@ server {
 }
 ```
 
-In Nginx Proxy Manager: a proxy host for `*.example.com`, WebSockets support on, "Block common exploits"
+### Nginx Proxy Manager
+
+Add a proxy host for `*.example.com`, WebSockets support on, "Block common exploits"
 off, and the last five settings above (`client_max_body_size` and the `proxy_buffering` to
 `proxy_send_timeout` lines) under Advanced.
 
-Sites that already have their own exact `server_name` keep working. Reserve their names, see below.
+### Caddy
+
+With the certificate from step 2:
+
+```caddyfile
+*.example.com {
+	tls /etc/letsencrypt/live/example.com/fullchain.pem /etc/letsencrypt/live/example.com/privkey.pem
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+Caddy's own user must be able to read both files.
+
+### Other sites on the same domain
+
+Sites with their own exact name in the proxy keep working. List those names in the `HOP_RESERVED` file, see
+[Settings](#settings), so nobody starts a tunnel that could never get traffic.
 
 ## 5. Connect
 
@@ -191,6 +223,14 @@ Environment variables:
 | `HOP_RESERVED` | File with subdomains nobody may use, one per line. Restart after editing. | none |
 | `HOP_TRUST_LAN` | `1` allows address rules with internal addresses, for servers used only inside a LAN | off |
 
+Example of a `HOP_RESERVED` file (`hop` and `www` are always reserved):
+
+```text
+# already used by other sites
+mail
+blog
+```
+
 ## Keys and names
 
 Approving devices is usually all you need. Admins can also make a key in advance, for example for CI:
@@ -208,6 +248,28 @@ A subdomain belongs to the first person who uses it. A revoked key's names stay 
 `hop release <name>`; `hop names` shows an admin everyone's. Names go by the key's name, so give a
 new person a new name.
 
+## Update and back up
+
+Tunnels reconnect by themselves after a restart. **Update the clients too** when a new version says so.
+
+```sh
+# Docker
+docker compose build --no-cache && docker compose up -d
+
+# systemd
+sudo npm install -g hop-tunnel-server@latest && sudo systemctl restart hop-server
+```
+
+Everything worth keeping is in the folder of `HOP_KEYS`:
+
+| File | Contains |
+|---|---|
+| `keys.json` | Who has access. Keys are stored only as hashes. |
+| `names.json` | Who owns which name |
+| `approval.json` | Whether approval is automatic |
+
+With Docker, `docker compose cp hop:/data ./hop-backup` copies them out.
+
 ## Security
 
 - **Never open port 8080 to the internet.** The server has no HTTPS of its own and trusts the
@@ -222,7 +284,20 @@ new person a new name.
 - You, as the operator, can see the traffic that passes through.
 - Limits of a CDN in front, such as Cloudflare's upload size, apply too.
 
-`https://hop.example.com/healthz` answers `{"ok":true}` when the server is up.
+## Problems
+
+First check `https://hop.example.com/healthz`. It answers `{"ok":true}` when DNS, certificate, proxy and server all work.
+
+| What you see | What to do |
+|---|---|
+| Browser warns about the certificate | It must cover `*.example.com`; one for `example.com` alone is not enough. |
+| `502` or `504` from the proxy | The server is not running, or the proxy points at the wrong address. Look at the server's log. |
+| `is WebSockets support on in the proxy?` | Forward the `Upgrade` and `Connection` headers as in the nginx example. |
+| `the server sees you as 172...` with `--private` | The proxy passes an internal address in `X-Forwarded-For`. See [Security](#security). |
+| WebSockets drop after about a minute | Raise `proxy_read_timeout` and `proxy_send_timeout`. |
+| Large uploads fail | Set `client_max_body_size 0`, and check the limits of any CDN in front. |
+| `set HOP_DOMAIN to your domain` | The setting is missing or has a typing mistake. |
+| No admin key in the log | It is printed only on the very first start. Make one with `hop-server key add --name <you> --admin`. |
 
 ## License
 
