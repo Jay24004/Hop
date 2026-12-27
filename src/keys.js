@@ -16,7 +16,7 @@ export function parseExpire(s, now = Date.now()) {
 
 const expired = (k, now) => k.expires && Date.parse(k.expires) <= now;
 
-const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
+export const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
 
 /**
  * API keys in a JSON file, stored as hashes. The file is read on every use so
@@ -41,6 +41,9 @@ export class Keys {
     fs.renameSync(tmp, this.file);
   }
 
+  /** On the very first start: an admin key to begin with. Null once a key file exists, even an empty one. */
+  bootstrap() { return fs.existsSync(this.file) ? null : this.add('admin', { admin: true }); }
+
   /** Returns the new key. It cannot be recovered later. */
   add(name, { admin = false, expire } = {}) {
     if (typeof name !== 'string' || !/^[\w.-]{1,32}$/.test(name) || name.includes('\n')) {
@@ -61,8 +64,36 @@ export class Keys {
     this.#save(left);
   }
 
-  /** For showing to people: everything but the hash. */
-  describe() { return this.list().map(({ hash, ...k }) => k); }
+  /** For showing to people: no hashes, but a short id to point at one device. */
+  describe() { return this.list().map(({ hash, device, ...k }) => ({ ...k, id: hash.slice(0, 8), label: k.label ?? null })); }
+
+  has(name) { return this.list().some(k => k.name === name); }
+
+  /** A key that an approved device made for itself. A person can have several. */
+  addDevice({ name, hash, device, label }, { admin = false, expire } = {}) {
+    this.#save([...this.list(), { name, hash, admin: admin === true, created: new Date().toISOString(),
+      expires: expire === undefined ? null : parseExpire(expire), device, label }]);
+  }
+
+  removeDevice(id) { this.#save(this.list().filter(k => k.hash.slice(0, 8) !== id)); }
+
+  /**
+   * The entry of a valid key, or null. The first device to use a key keeps it: on any other one
+   * it is refused, so a copied or logged key is worth nothing once it has been used.
+   */
+  use(key, device, label, now = Date.now()) {
+    const entry = this.lookup(key, now);
+    if (!entry) return null;
+    if (!/^[\w-]{43}$/.test(device ?? '')) throw Object.assign(new Error('this server needs a newer hop. Update it with: npm install -g hop-tunnel'), { status: 426 });
+    const hash = sha256(device);
+    if (!entry.device) {
+      Object.assign(entry, { device: hash, label: /^[\w.-]{1,40}$/.test(label ?? '') ? label : 'unknown' });
+      this.#save(this.list().map(k => (k.hash === entry.hash ? entry : k)));
+    } else if (entry.device !== hash) {
+      throw Object.assign(new Error('this key belongs to another device. Ask for access for this one with: hop connect <server>'), { status: 403 });
+    }
+    return entry;
+  }
 
   validHashes(now = Date.now()) { return new Set(this.list().filter(k => !expired(k, now)).map(k => k.hash)); }
 

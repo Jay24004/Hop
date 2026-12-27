@@ -4,8 +4,10 @@ import { WebSocketServer, createWebSocketStream } from 'ws';
 import { Access, LOGIN_PATH, appCookies, loginPage, safeNext, visitorAddress } from './access.js';
 import { CONTROL, H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, encodeMeta, endToEnd, heartbeat,
   openWindow, page, receiveBody, sendBody, validSubdomain } from './common.js';
+import { sha256 } from './keys.js';
 import { Names } from './names.js';
 import { Registry } from './registry.js';
+import { Requests } from './requests.js';
 import { newSeed, secureServer, startingSecret, validSeed } from './secure.js';
 import { CONTINUE_PATH, accept, changedPage, noticeFor, ownerChanged, sendNotice, visitorHeaders } from './visitors.js';
 
@@ -15,7 +17,7 @@ const OFFLINE = [503, 'Not available right now', 'Try again in a moment.']; // t
 const LOST = [502, 'Tunnel interrupted', 'The tunnel connection dropped before the app answered. Try again.'];
 
 /** The public server. Runs plain HTTP behind a proxy that terminates TLS. */
-export function createServer({ domain, keys, names = new Names(), reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, trustLan = false, log = () => {} }) {
+export function createServer({ domain, keys, names = new Names(), requests = new Requests(), reserved = [], hold, revokeCheck = 2000, heartbeat: beat = HEARTBEAT, trustLan = false, log = () => {} }) {
   const registry = new Registry({ hold });
   const taken = new Set([CONTROL, 'www', ...reserved]);
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
@@ -36,13 +38,18 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     return sub === CONTROL ? null : sub;
   }
 
+  const bearer = req => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+
+  /** { owner } or { refused: [status, why] } */
   function authenticate(req) {
-    const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
+    const key = bearer(req);
     try {
-      return m && keys.lookup(m[1]);
+      const owner = key && keys.use(key, req.headers['hop-device'], req.headers['hop-device-name']);
+      return owner ? { owner } : { refused: [401, BAD_KEY] };
     } catch (err) {
-      log(`cannot read keys: ${err.message}`);
-      return null;
+      if (err.status) return { refused: [err.status, err.message] };
+      log(`cannot use the key file: ${err.message}`);
+      return { refused: [500, 'the server cannot read its keys'] };
     }
   }
 
@@ -193,15 +200,15 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
 
   // --- hop clients --------------------------------------------------------
 
-  const BAD_KEY = 'API key is not valid or has expired. Log in with: hop login <api_key>';
+  const BAD_KEY = 'this key is not valid or has expired. Ask for access with: hop connect <server>';
   const UPDATE = 'update hop: npm install -g hop-tunnel';
 
   function connect(req, socket, head) {
     const refuse = (status, error) => rawResponse(socket, status,
       ['Content-Type', 'application/json', 'Hop-Error', '1', 'Connection', 'close'], JSON.stringify({ error }));
     if (req.url !== PATHS.connect) return refuse(404, 'Not found');
-    const owner = authenticate(req);
-    if (!owner) return refuse(401, BAD_KEY);
+    const { owner, refused } = authenticate(req);
+    if (refused) return refuse(...refused);
     if (!validSeed(req.headers['hop-secure'])) return refuse(426, UPDATE);
     const sub = req.headers['hop-subdomain'] ?? '';
     const session = req.headers['hop-session'] ?? '';
@@ -275,6 +282,92 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     }
   }
 
+  async function readJson(req) {
+    let body = '';
+    for await (const chunk of req.setEncoding('utf8')) {
+      body += chunk;
+      if (body.length > 4096) throw Object.assign(new Error('Request too large'), { status: 413 });
+    }
+    try {
+      return Object(JSON.parse(body || '{}'));
+    } catch {
+      throw Object.assign(new Error('not valid JSON'), { status: 400 });
+    }
+  }
+
+  /** A name nobody has or had. Only those can be approved without a person looking. */
+  const isNew = name => !keys.has(name) && !names.list({ name }).length;
+
+  /** Without a key: a device asks for access, or looks whether it got it. */
+  async function askForAccess(req, json) {
+    if (req.method === 'GET') {
+      const key = bearer(req) ?? '';
+      return json(200, { state: keys.lookup(key) ? 'approved' : requests.state(sha256(key)) });
+    }
+    const request = await readJson(req);
+    const code = requests.add(request, visitorAddress(req));
+    if (requests.auto && isNew(request.name)) {
+      keys.addDevice(requests.get(code));
+      requests.done(code);
+      log(`device ${request.label} of ${request.name} approved automatically`);
+      return json(201, { code, state: 'approved' });
+    }
+    log(`device ${request.label} of ${request.name} asks for access: hop approve ${code}`);
+    return json(201, { code, state: 'pending' });
+  }
+
+  async function manageRequests(req, owner, json) {
+    if (!owner.admin) throw Object.assign(new Error('only admins can approve devices'), { status: 403 });
+    if (req.url === PATHS.approval) {
+      if (req.method === 'PUT') {
+        const { auto } = await readJson(req);
+        if (typeof auto !== 'boolean') throw Object.assign(new Error('auto must be true or false'), { status: 400 });
+        requests.auto = auto;
+        log(`approval set to ${auto ? 'automatic' : 'manual'} by ${owner.name}`);
+      }
+      return json(200, { auto: requests.auto });
+    }
+    if (req.method === 'GET' && req.url === PATHS.requests) return json(200, requests.list().map(r => ({ ...r, known: !isNew(r.name) })));
+    const [, code, action] = /^\/_hop\/requests\/([\w-]{1,20})\/(approve|deny)$/.exec(req.url) ?? [];
+    if (!code || req.method !== 'POST') return json(404, { error: 'Not found' });
+    const body = await readJson(req);
+    const request = requests.get(code);
+    if (action === 'deny') {
+      requests.deny(code);
+      log(`device ${request.label} of ${request.name} denied by ${owner.name}`);
+      return json(200, { name: request.name, device: request.label });
+    }
+    const name = body.name ?? request.name;
+    if (!/^[\w.-]{1,32}$/.test(name)) throw Object.assign(new Error('the name must be 1-32 letters, digits, dots, dashes or underscores'), { status: 400 });
+    // Anyone can claim to be someone. Giving a device that person's names must be a deliberate step.
+    if (body.name === undefined && !isNew(name)) {
+      throw Object.assign(new Error(`${name} is already in use here. If this really is another device of theirs: hop approve ${request.code} --name ${name}. `
+        + 'If it is someone else, give another name'), { status: 409 });
+    }
+    try {
+      keys.addDevice({ ...request, name }, { admin: body.admin, expire: body.expire });
+    } catch (err) {
+      throw Object.assign(err, { status: err.code ? 500 : 400 });
+    }
+    requests.done(request.code);
+    log(`device ${request.label} of ${name}${body.admin === true ? ' (admin)' : ''} approved by ${owner.name}`);
+    return json(200, { name, device: request.label });
+  }
+
+  function manageDevices(req, owner, json) {
+    const seen = keys.describe().filter(k => owner.admin || k.name === owner.name);
+    const own = owner.hash.slice(0, 8);
+    if (req.method === 'GET' && req.url === PATHS.devices) return json(200, seen.map(k => ({ ...k, current: k.id === own })));
+    const id = req.url.slice(PATHS.devices.length + 1);
+    const device = seen.find(k => k.id === id);
+    if (req.method !== 'DELETE') return json(404, { error: 'Not found' });
+    if (!device) throw Object.assign(new Error(`no device ${id.slice(0, 20)}. See: hop devices`), { status: 404 });
+    if (id === own) throw Object.assign(new Error('this is the device you are using. Remove it from another one'), { status: 409 });
+    keys.removeDevice(id);
+    log(`device ${device.label} of ${device.name} removed by ${owner.name}`);
+    return json(200, { name: device.name, device: device.label });
+  }
+
   function releaseName(req, owner, json) {
     const name = req.url.slice(PATHS.names.length + 1);
     try {
@@ -295,8 +388,25 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     };
     if (req.url === '/healthz') return json(200, { ok: true });
     if (!req.url.startsWith('/_hop/')) return json(404, { error: 'Not found' });
-    const owner = authenticate(req);
-    if (!owner) return json(401, { error: BAD_KEY }, { 'hop-error': '1' });
+    const failed = err => {
+      if (!err.status) log(`request failed: ${err.message}`);
+      json(err.status ?? 500, { error: err.status ? err.message : 'the server could not do that; see its log' }, { 'hop-error': '1' });
+    };
+    if ((req.method === 'POST' && req.url === PATHS.requests) || (req.method === 'GET' && req.url === `${PATHS.requests}/mine`)) {
+      return askForAccess(req, json).catch(failed);
+    }
+    const { owner, refused } = authenticate(req);
+    if (refused) return json(refused[0], { error: refused[1] }, { 'hop-error': '1' });
+    if (req.url === PATHS.approval || req.url === PATHS.requests || req.url.startsWith(`${PATHS.requests}/`)) {
+      return manageRequests(req, owner, json).catch(failed);
+    }
+    if (req.url === PATHS.devices || req.url.startsWith(`${PATHS.devices}/`)) {
+      try {
+        return manageDevices(req, owner, json);
+      } catch (err) {
+        return failed(err);
+      }
+    }
     if (req.method === 'GET' && req.url === PATHS.me) {
       return json(200, { name: owner.name, admin: !!owner.admin, expires: owner.expires ?? null });
     }

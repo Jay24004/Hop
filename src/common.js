@@ -8,7 +8,8 @@ import net from 'node:net';
 
 export const META = 'hop-meta';
 export const CONTROL = 'hop'; // subdomain the clients connect to
-export const PATHS = { connect: '/_hop/connect', me: '/_hop/me', tunnels: '/_hop/tunnels', keys: '/_hop/keys', names: '/_hop/names' };
+export const PATHS = { connect: '/_hop/connect', me: '/_hop/me', tunnels: '/_hop/tunnels', keys: '/_hop/keys', names: '/_hop/names',
+  requests: '/_hop/requests', devices: '/_hop/devices', approval: '/_hop/approval' };
 export const HEARTBEAT = 15_000;
 
 const STREAM_WINDOW = 1 << 20;

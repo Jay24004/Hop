@@ -17,7 +17,8 @@ import http2 from 'node:http2';
 import { WebSocket, WebSocketServer, createWebSocketStream } from 'ws';
 import { META, encodeMeta } from '../src/common.js';
 import { createServer } from '../src/server.js';
-import { Keys } from '../src/keys.js';
+import { deviceHeaders } from '../src/device.js';
+import { Keys, sha256 } from '../src/keys.js';
 import { newSeed, secureClient, startingSecret } from '../src/secure.js';
 import { run, list, whoami, remoteKeys, stopTunnel, parseTarget, Rejected } from '../src/client.js';
 
@@ -211,13 +212,13 @@ test('a malformed answer from a client cannot crash the server', async t => {
   const answers = [{}, { [META]: '!' }, { [META]: encodeMeta({ status: 9999, headers: [] }) }, { [META]: encodeMeta({ status: 200, headers: ['a b', 'c'] }) }];
   const seed = newSeed();
   const ws = new WebSocket(`${e.url}/_hop/connect`, { headers: { host: 'hop.example.com', authorization: `Bearer ${e.key}`, 'hop-subdomain': 'app', 'hop-session': 's',
-    'hop-secure': seed } });
+    'hop-secure': seed, ...deviceHeaders() } });
   let theirs;
   ws.on('upgrade', res => { theirs = res.headers['hop-secure']; });
   ws.on('error', () => {});
   ws.on('open', () => {
   const h2 = http2.performServerHandshake(secureClient(createWebSocketStream(ws),
-    startingSecret(crypto.createHash('sha256').update(e.key).digest('hex'), seed, theirs, 's', 'app'), () => {}), {});
+    startingSecret(sha256(e.key), seed, theirs, 's', 'app'), () => {}), {});
   h2.on('error', () => {});
   h2.on('stream', s => { s.on('error', () => {}); s.respond({ ':status': 200, ...answers.shift() }); s.end(); });
   });

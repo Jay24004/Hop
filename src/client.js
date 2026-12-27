@@ -6,6 +6,7 @@ import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket, createWebSocketStream } from 'ws';
 import { compression } from './compress.js';
+import { deviceHeaders, deviceId, deviceLabel } from './device.js';
 import { newSeed, secureClient, startingSecret, validSeed } from './secure.js';
 import { H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, duration, encodeMeta, endToEnd, heartbeat,
   openWindow, page, receiveBody, sendBody } from './common.js';
@@ -43,7 +44,7 @@ async function api(server, key, path, options = {}) {
   let res;
   try {
     res = await fetch(checkServer(server) + path, { redirect: 'error', signal: AbortSignal.timeout(10_000), ...options,
-      headers: { authorization: `Bearer ${key}`, ...options.headers } });
+      headers: { ...(key && { authorization: `Bearer ${key}`, ...deviceHeaders() }), ...options.headers } });
   } catch (err) {
     if (err.name !== 'TypeError' && err.name !== 'TimeoutError') throw err;
     throw new Error(`cannot reach ${server} (${err.cause?.code ?? err.cause?.message ?? err.message})`);
@@ -67,6 +68,27 @@ export const remoteKeys = (server, key) => ({
 });
 
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
+
+/** Ask for access for this device with a key made here. Only hashes leave this computer. */
+export async function requestAccess(server, name) {
+  const key = `hop_${crypto.randomBytes(32).toString('base64url')}`;
+  const { code, state } = await newer('device approval', api(server, null, PATHS.requests, { method: 'POST',
+    body: JSON.stringify({ name, label: deviceLabel(), hash: sha256(key), device: sha256(deviceId()) }) })).catch(err => {
+    // Older servers want a key for everything.
+    throw err.status === 401 ? new Error('this server is too old for device approval; update it first, or add your key: hop connect <server> <api_key>') : err;
+  });
+  return { key, code, state };
+}
+/** 'pending', 'approved', 'denied' or 'expired' */
+export const accessState = async (server, key) => (await api(server, key, `${PATHS.requests}/mine`)).state;
+
+export const listRequests = (server, key) => newer('hop requests', api(server, key, PATHS.requests));
+export const answerRequest = (server, key, code, action, body = {}) => newer(`hop ${action}`,
+  api(server, key, `${PATHS.requests}/${encodeURIComponent(code)}/${action}`, { method: 'POST', body: JSON.stringify(body) }));
+export const setApproval = (server, key, auto) => newer('hop approve', api(server, key, PATHS.approval, { method: 'PUT', body: JSON.stringify({ auto }) }));
+export const getApproval = (server, key) => newer('hop approve', api(server, key, PATHS.approval));
+export const listDevices = (server, key) => newer('hop devices', api(server, key, PATHS.devices));
+export const removeDevice = (server, key, id) => newer('hop devices', api(server, key, `${PATHS.devices}/${encodeURIComponent(id)}`, { method: 'DELETE' }));
 
 export const list = (server, key) => api(server, key, PATHS.tunnels);
 
@@ -228,7 +250,7 @@ function connectOnce(o, session, handle, onOpen) {
     const seed = newSeed();
     const ws = new WebSocket(o.server.replace(/^http/, 'ws') + PATHS.connect, {
       perMessageDeflate: false, handshakeTimeout: 10_000,
-      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session, 'hop-secure': seed,
+      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session, 'hop-secure': seed, ...deviceHeaders(),
         ...(o.allow && { 'hop-private': ['me', ...o.allow].join(',') }),
         ...(o.code !== undefined && { 'hop-code': Buffer.from(o.code).toString('base64url') }) },
     });
