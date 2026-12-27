@@ -16,6 +16,8 @@ import { createServer } from '../src/server.js';
 import { Keys } from '../src/keys.js';
 import { list, parseTarget, run } from '../src/client.js';
 
+process.env.HOP_DEVICE = 'tests'; // keep the real device id of this computer out of it
+
 const ME = '203.0.113.7';
 const listen = async s => { s.listen(0, '127.0.0.1'); await once(s, 'listening'); return s.address().port; };
 
@@ -109,7 +111,7 @@ test('--private refuses to start when the server cannot see real addresses', asy
   for (const value of ['172.20.0.1', '10.8.0.4', '127.0.0.1', '::ffff:192.168.1.1', 'fd00::1']) {
     const e = await setup(t, { allow: ['198.51.100.1'] }, { address: { value } });
     await assert.rejects(run(e.o), /cannot tell visitors apart/, value);
-    assert.equal((await e.get('/', value)).status, 503);
+    assert.equal((await e.get('/', value)).status, 404);
   }
   const lan = await setup(t, { allow: [] }, { address: { value: '10.8.0.4' }, server: { trustLan: true } });
   await lan.start();
@@ -181,7 +183,7 @@ test('a server that ignores the restrictions gets no tunnel', async t => {
     const url = `http://127.0.0.1:${await listen(old)}`;
     t.after(() => old.close());
     await assert.rejects(run({ ...e.o, server: url }), /too old.*Nothing was shared/);
-    assert.equal((await e.get('/', ME)).status, 503);
+    assert.equal((await e.get('/', ME)).status, 404);
     assert.deepEqual(await list(url, e.key), []);
     assert.equal(e.seen.length, 0);
   }

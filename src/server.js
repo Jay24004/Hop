@@ -6,9 +6,11 @@ import { CONTROL, H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, encodeMeta, en
   openWindow, page, receiveBody, sendBody, validSubdomain } from './common.js';
 import { Names } from './names.js';
 import { Registry } from './registry.js';
+import { CONTINUE_PATH, accept, changedPage, noticeFor, ownerChanged, sendNotice, visitorHeaders } from './visitors.js';
 
 const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR } = http2.constants;
-const OFFLINE = [503, 'Tunnel offline', 'There is no live tunnel at this address right now.'];
+const NOTHING = [404, 'Not found', 'This page does not exist.']; // says nothing about tunnels
+const OFFLINE = [503, 'Not available right now', 'Try again in a moment.']; // the tunnel is reconnecting
 const LOST = [502, 'Tunnel interrupted', 'The tunnel connection dropped before the app answered. Try again.'];
 
 /** The public server. Runs plain HTTP behind a proxy that terminates TLS. */
@@ -100,13 +102,19 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     res.end(html ? loginPage(next, problem) : 'This tunnel needs a code. Open it in a browser first.\n');
   }
 
-  async function login(access, req, res) {
+  /** A small submitted form, or null after refusing a large one. */
+  async function readForm(req, res) {
     let body = '';
     for await (const chunk of req.setEncoding('utf8')) {
       body += chunk;
-      if (body.length > 8192) return sendPage(res, [413, 'Request too large', '']);
+      if (body.length > 8192) return sendPage(res, [413, 'Request too large', '']) ?? null;
     }
-    const form = new URLSearchParams(body);
+    return new URLSearchParams(body);
+  }
+
+  async function login(access, req, res) {
+    const form = await readForm(req, res);
+    if (!form) return;
     const next = safeNext(form.get('next') ?? '/');
     const cookie = access.login(form.get('code') ?? '');
     if (cookie === null) return sendLogin(req, res, 429, next, 'Too many wrong codes. Try again in a minute.');
@@ -117,8 +125,14 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
   server.on('request', (req, res) => {
     if (subdomain(req) === null) return control(req, res);
     const t = registry.get(subdomain(req));
-    if (!t?.conn) return sendPage(res, OFFLINE);
+    if (!t?.conn) return sendPage(res, t ? OFFLINE : NOTHING);
     if (!t.access.allowsAddress(visitorAddress(req))) return sendPage(res, forbidden(req));
+    const marker = names.marker(subdomain(req));
+    if (req.method === 'POST' && req.url === CONTINUE_PATH) {
+      return readForm(req, res).then(form => form && accept(req, res, form, marker, t.access)).catch(() => res.destroy());
+    }
+    const notice = noticeFor(req, marker, t.access);
+    if (notice) return sendNotice(req, res, notice, marker, t.access);
     if (t.access.needsCode) {
       if (req.method === 'POST' && req.url === LOGIN_PATH) return login(t.access, req, res).catch(() => res.destroy());
       if (!t.access.hasCookie(req)) return sendLogin(req, res, 401, ['GET', 'HEAD'].includes(req.method) ? safeNext(req.url) : '/');
@@ -127,7 +141,7 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     if (!stream) return sendPage(res, OFFLINE);
     onAnswer(stream, m => {
       res.sendDate = false;
-      res.writeHead(m.status, m.message, m.headers);
+      res.writeHead(m.status, m.message, visitorHeaders(req, m.headers, marker));
       res.flushHeaders();
       receiveBody(stream, res);
     });
@@ -155,7 +169,11 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     socket.on('error', () => {});
     if (subdomain(req) === null) return connect(req, socket, head);
     const access = registry.get(subdomain(req))?.access;
+    if (!access) return rawPage(socket, NOTHING);
     if (access && !access.allowsAddress(visitorAddress(req))) return rawPage(socket, forbidden(req));
+    if (access && ownerChanged(req, names.marker(subdomain(req)))) {
+      return rawResponse(socket, 409, ['Content-Type', 'text/html; charset=utf-8', 'Connection', 'close'], changedPage);
+    }
     if (access?.needsCode && !access.hasCookie(req)) return rawPage(socket, [401, 'Private page', 'This tunnel needs a code.']);
     const stream = openStream(req, true);
     if (!stream) return rawPage(socket, OFFLINE);

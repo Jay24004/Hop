@@ -20,6 +20,8 @@ import { createServer } from '../src/server.js';
 import { Keys } from '../src/keys.js';
 import { run, list, whoami, remoteKeys, stopTunnel, parseTarget, Rejected } from '../src/client.js';
 
+process.env.HOP_DEVICE = 'tests'; // keep the real device id of this computer out of it
+
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hop-'));
 
 async function waitFor(f, what = 'condition') {
@@ -322,7 +324,7 @@ test('revoking a key closes its tunnels and stops the client', async t => {
   const hop = await e.start(app.port, 'app');
   e.keys.revoke('asha');
   await assert.rejects(Promise.race([hop.done, sleep(5000)]), Rejected);
-  assert.equal((await e.fetch('GET', 'app', '/info')).status, 503);
+  assert.equal((await e.fetch('GET', 'app', '/info')).status, 404);
 });
 
 test('only admin keys can manage keys', async t => {
@@ -359,14 +361,17 @@ test('an expiring key closes its tunnel', async t => {
   rows[0].expires = new Date(Date.now() + 100).toISOString();
   fs.writeFileSync(e.keys.file, JSON.stringify(rows));
   await assert.rejects(Promise.race([hop.done, sleep(5000)]), /expired/);
-  assert.equal((await e.fetch('GET', 'app', '/info')).status, 503);
+  assert.equal((await e.fetch('GET', 'app', '/info')).status, 404);
 });
 
 test('clear pages when the tunnel or the local app is down', async t => {
   const e = await setup(t);
   const off = await e.fetch('GET', 'nobody', '/');
-  assert.equal(off.status, 503);
-  assert.match(off.body, /offline/);
+  assert.equal(off.status, 404);
+  assert.match(off.body, /Not found/);
+  assert.doesNotMatch(off.body, /tunnel|offline/i);
+  const none = new WebSocket(`${e.url}/ws`, { headers: { host: 'nobody.example.com' } });
+  assert.match((await once(none, 'error'))[0].message, /404/);
 
   const s = net.createServer();
   const dead = await listen(s);
@@ -422,7 +427,7 @@ test('hop stop ends a tunnel for good, and the name can be used again', async t 
   await assert.rejects(stopTunnel(e.url, e.key, 'nothing'), /no live tunnel called nothing/);
   await stopTunnel(e.url, e.key, 'app');
   await assert.rejects(Promise.race([hop.done, sleep(5000)]), err => err instanceof Rejected && err.message === 'app was stopped by asha');
-  assert.equal((await e.fetch('GET', 'app', '/info')).status, 503);
+  assert.equal((await e.fetch('GET', 'app', '/info')).status, 404);
   await e.start(app.port, 'app');
 });
 

@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import { pageShell, parseAddresses } from './common.js';
 
-const COOKIE = '__Host-hop'; // the prefix stops other subdomains from planting one
+export const COOKIE_PREFIX = '__Host-hop'; // __Host- stops other subdomains from planting one
+const COOKIE = COOKIE_PREFIX;
 const MAX_WRONG = 20; // per tunnel and minute; addresses are not always reliable enough to count by
 export const LOGIN_PATH = '/_hop/login';
 
@@ -79,10 +80,10 @@ export class Access {
   }
 }
 
-const cookies = header => (header ?? '').split(';').map(c => c.trim()).filter(Boolean);
+export const cookies = header => (header ?? '').split(';').map(c => c.trim()).filter(Boolean);
 
 /** The Cookie header for the app, without ours. */
-export const appCookies = header => cookies(header).filter(c => !c.startsWith(`${COOKIE}=`)).join('; ');
+export const appCookies = header => cookies(header).filter(c => !c.startsWith(COOKIE_PREFIX)).join('; ');
 
 /** Only ever a path on the same host. */
 export function safeNext(next) {
@@ -92,7 +93,7 @@ export function safeNext(next) {
   return u.host !== 'hop.invalid' || path.startsWith('//') || path.startsWith('/_hop/') ? '/' : path;
 }
 
-const attribute = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+export const attribute = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 
 export const loginPage = (next, problem = '') => pageShell('Private page', `<p>Enter the code to continue.</p>
 <form method="post" action="${LOGIN_PATH}"><input type="hidden" name="next" value="${attribute(next)}">

@@ -12,6 +12,8 @@ import { createServer } from '../src/server.js';
 import { Keys } from '../src/keys.js';
 import { parseTarget, run } from '../src/client.js';
 
+process.env.HOP_DEVICE = 'tests'; // keep the real device id of this computer out of it
+
 const js = Buffer.from(Array.from({ length: 60_000 }, (_, i) => `const naïve${i} = "${crypto.createHash('md5').update(`${i}`).digest('hex')} ✓";\n`).join(''));
 const JS = { 'content-type': 'text/javascript', 'content-length': js.length };
 const unpack = { br: zlib.brotliDecompressSync, gzip: zlib.gunzipSync };
