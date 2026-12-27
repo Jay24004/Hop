@@ -6,6 +6,7 @@ import { CONTROL, H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, encodeMeta, en
   openWindow, page, receiveBody, sendBody, validSubdomain } from './common.js';
 import { Names } from './names.js';
 import { Registry } from './registry.js';
+import { newSeed, secureServer, startingSecret, validSeed } from './secure.js';
 import { CONTINUE_PATH, accept, changedPage, noticeFor, ownerChanged, sendNotice, visitorHeaders } from './visitors.js';
 
 const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR } = http2.constants;
@@ -25,7 +26,7 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     shouldUpgradeCallback: req => req.headers.upgrade?.toLowerCase() === 'websocket',
   });
 
-  wss.on('headers', (headers, req) => headers.push(`Hop-Url: https://${req.headers['hop-subdomain']}.${domain}`, ...req.hopAccess.headers));
+  wss.on('headers', (headers, req) => headers.push(`Hop-Url: https://${req.headers['hop-subdomain']}.${domain}`, `Hop-Secure: ${req.hopSeed}`, ...req.hopAccess.headers));
 
   /** The tunnel subdomain of a request, or null for requests to the server itself. */
   function subdomain(req) {
@@ -193,6 +194,7 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
   // --- hop clients --------------------------------------------------------
 
   const BAD_KEY = 'API key is not valid or has expired. Log in with: hop login <api_key>';
+  const UPDATE = 'update hop: npm install -g hop-tunnel';
 
   function connect(req, socket, head) {
     const refuse = (status, error) => rawResponse(socket, status,
@@ -200,6 +202,7 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
     if (req.url !== PATHS.connect) return refuse(404, 'Not found');
     const owner = authenticate(req);
     if (!owner) return refuse(401, BAD_KEY);
+    if (!validSeed(req.headers['hop-secure'])) return refuse(426, UPDATE);
     const sub = req.headers['hop-subdomain'] ?? '';
     const session = req.headers['hop-session'] ?? '';
     if (!validSubdomain(sub)) return refuse(400, 'Subdomain may only use a-z, 0-9 and inner dashes, up to 63 characters');
@@ -222,11 +225,13 @@ export function createServer({ domain, keys, names = new Names(), reserved = [],
       return refuse(err.status ?? 500, err.status ? err.message : 'the server could not save the name');
     }
 
+    req.hopSeed = newSeed();
+    const secret = startingSecret(owner.hash, req.headers['hop-secure'], req.hopSeed, session, sub);
     // Runs synchronously, so nothing can take the name between the check and the claim.
     wss.handleUpgrade(req, socket, head, ws => {
       const duplex = createWebSocketStream(ws);
       duplex.on('error', () => {});
-      const h2 = http2.connect('http://hop', { ...H2_OPTIONS, createConnection: () => duplex });
+      const h2 = http2.connect('http://hop', { ...H2_OPTIONS, createConnection: () => secureServer(duplex, secret) });
       h2.on('error', () => {});
       h2.on('connect', () => openWindow(h2));
       h2.on('close', () => ws.terminate());

@@ -6,6 +6,7 @@ import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket, createWebSocketStream } from 'ws';
 import { compression } from './compress.js';
+import { newSeed, secureClient, startingSecret, validSeed } from './secure.js';
 import { H2_OPTIONS, HEARTBEAT, META, PATHS, decodeMeta, duration, encodeMeta, endToEnd, heartbeat,
   openWindow, page, receiveBody, sendBody } from './common.js';
 
@@ -64,6 +65,8 @@ export const remoteKeys = (server, key) => ({
   add: async (name, options) => (await api(server, key, PATHS.keys, { method: 'POST', body: JSON.stringify({ name, ...options }) })).key,
   revoke: name => api(server, key, `${PATHS.keys}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 });
+
+const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
 
 export const list = (server, key) => api(server, key, PATHS.tunnels);
 
@@ -222,15 +225,17 @@ function localApp({ target, keepHost, compress = true, log }) {
 /** One connection. Resolves when it is lost; rejects if it never opened. */
 function connectOnce(o, session, handle, onOpen) {
   return new Promise((resolve, reject) => {
+    const seed = newSeed();
     const ws = new WebSocket(o.server.replace(/^http/, 'ws') + PATHS.connect, {
       perMessageDeflate: false, handshakeTimeout: 10_000,
-      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session,
+      headers: { authorization: `Bearer ${o.key}`, 'hop-subdomain': o.subdomain, 'hop-session': session, 'hop-secure': seed,
         ...(o.allow && { 'hop-private': ['me', ...o.allow].join(',') }),
         ...(o.code !== undefined && { 'hop-code': Buffer.from(o.code).toString('base64url') }) },
     });
     const abort = () => ws.terminate();
     o.signal?.addEventListener('abort', abort);
     let publicUrl;
+    let ready = false;
     let enforced;
     let failure;
     ws.on('upgrade', res => { publicUrl = res.headers['hop-url']; enforced = res.headers; });
@@ -248,21 +253,32 @@ function connectOnce(o, session, handle, onOpen) {
         ws.terminate();
         return reject(Object.assign(new Rejected('this server is too old for private tunnels; update it first. Nothing was shared'), { opened: true }));
       }
+      if (!validSeed(enforced['hop-secure'])) {
+        ws.terminate();
+        return reject(Object.assign(new Rejected('this server is too old for encrypted tunnels; update it first. Nothing was shared'), { opened: true }));
+      }
       const duplex = createWebSocketStream(ws);
       duplex.on('error', () => {});
-      const h2 = http2.performServerHandshake(duplex, H2_OPTIONS);
+      const slow = setTimeout(abort, 10_000);
+      ws.on('close', () => clearTimeout(slow));
+      const secret = startingSecret(sha256(o.key), seed, enforced['hop-secure'], session, o.subdomain);
+      const h2 = http2.performServerHandshake(secureClient(duplex, secret, () => {
+        clearTimeout(slow);
+        ready = true;
+        onOpen(publicUrl, enforced['hop-private']);
+      }), H2_OPTIONS);
       h2.on('error', () => {});
       h2.on('stream', handle);
       h2.on('close', abort);
       openWindow(h2);
       ws.on('close', () => h2.destroy());
       heartbeat(ws, o.heartbeat ?? HEARTBEAT);
-      onOpen(publicUrl, enforced['hop-private']);
     });
     ws.on('error', err => { failure = err; });
     ws.on('close', () => {
       o.signal?.removeEventListener('abort', abort);
-      if (publicUrl) resolve();
+      if (ready) resolve();
+      else if (publicUrl) reject(Object.assign(new Error(`could not set up an encrypted connection with ${o.server}`), { opened: true }));
       else reject(new Error(`cannot reach ${o.server} (${failure?.code ?? failure?.message ?? 'closed'})`));
     });
   });
