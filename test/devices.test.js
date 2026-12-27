@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -7,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { accessState, answerRequest, listDevices, listRequests, parseTarget, Rejected, removeDevice, requestAccess, run, setApproval, whoami } from '../src/client.js';
 import { Keys } from '../src/keys.js';
 import { Names } from '../src/names.js';
@@ -159,6 +161,36 @@ test('removing a device cuts it off at once, others of the same person stay', as
   await assert.rejects(Promise.race([done, sleep(5000)]), Rejected);
   on('two');
   assert.equal((await whoami(e.url, devices.two.key)).name, 'ravi');
+});
+
+test('command line: connect waits, an admin approves, and the device id is kept', async t => {
+  const e = await setup(t);
+  const hop = (home, args) => {
+    const env = { ...process.env, HOP_CONFIG_DIR: home };
+    for (const k of ['HOP_DEVICE', 'HOP_SERVER']) delete env[k];
+    let child;
+    const done = new Promise(resolve => {
+      child = execFile(process.execPath, [fileURLToPath(new URL('../bin/hop.js', import.meta.url)), ...args], { env, timeout: 15_000 },
+        (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+    });
+    return Object.assign(done, { child });
+  };
+  const key = e.keys.add('asha', { admin: true });
+  const [boss, ravi] = [tmp(), tmp()];
+  assert.match((await hop(boss, ['connect', e.url, key])).stdout, /Logged in as asha \(admin\)/);
+  assert.match((await hop(ravi, ['connect', e.url, key])).stderr, /another device/);
+  const waiting = hop(ravi, ['connect', e.url, '--name', 'ravi']);
+  let out = '';
+  waiting.child.stdout.on('data', d => { out += d; });
+  while (!/Code: (\S+)/.test(out)) await sleep(20);
+  const [, code] = /Code: (\S+)/.exec(out);
+  assert.match((await hop(boss, ['requests'])).stdout, new RegExp(`${code} +ravi .* new`));
+  assert.match((await hop(boss, ['approve', code])).stdout, /Approved ravi on/);
+  assert.match((await waiting).stdout, /Logged in as ravi/);
+  assert.match((await hop(ravi, ['auth'])).stdout, /User     ravi/);
+  assert.match((await hop(boss, ['devices'])).stdout, /asha .*admin .*\(this one\)/);
+  assert.match((await hop(boss, ['approve', 'auto'])).stdout, /Anyone who knows/);
+  assert.match((await hop(boss, ['requests'])).stdout, /approved automatically/);
 });
 
 test('tunnel traffic is unreadable between hop and the server, with new keys every time', async t => {

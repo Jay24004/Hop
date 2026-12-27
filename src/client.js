@@ -58,6 +58,17 @@ async function api(server, key, path, options = {}) {
   }
 }
 
+/** Is there a hop server at this address? Sends no key. */
+export async function probe(server) {
+  let body;
+  try {
+    body = await (await fetch(`${server}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(10_000) })).json();
+  } catch (err) {
+    if (err.name === 'TypeError' || err.name === 'TimeoutError') throw new Error(`cannot reach ${server} (${err.cause?.code ?? err.cause?.message ?? err.message})`);
+  }
+  if (body?.ok !== true) throw new Error(`there is no hop server at ${server}. The address usually looks like https://hop.example.com`);
+}
+
 export const whoami = (server, key) => api(server, key, PATHS.me);
 
 /** Key management over the API, for admin keys. Same shape as the server's Keys. */
@@ -318,9 +329,10 @@ export async function run(o) {
   let connected = false;
   let delay = o.minBackoff;
   const onOpen = (url, addresses) => {
+    o.onOpen?.(url);
     o.log(connected ? `✓ Reconnected ${url}` : `✓ ${url} → ${o.target.origin}`);
     if (addresses) o.log(`  Only for: ${addresses.replace(/,|$/, ' (you)$&')}`);
-    if (o.code !== undefined && !connected) o.log('  Visitors must enter your code');
+    if (o.code !== undefined && !connected) o.log(o.showCode ? `  Visitors must enter this code: ${o.code}` : '  Visitors must enter your code');
     connected = true;
     delay = o.minBackoff;
   };
@@ -332,6 +344,7 @@ export async function run(o) {
       await connectOnce(o, session, handle, onOpen);
       if (!o.signal?.aborted) {
         o.log('Connection lost, reconnecting…');
+        o.onLost?.();
       }
     } catch (err) {
       if (o.signal?.aborted) break;
